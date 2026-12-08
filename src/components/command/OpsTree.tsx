@@ -7,17 +7,18 @@
  *     同層節點太多時分頁，依狀態由差到好排序
  */
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { DCUS, cityStats, metersExpectedAll } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { dcuHealth, meterHealth, officeLabel, officesOfCity, type Health, type Selection } from '@/data/commandCenter'
-import { CC } from './ccTheme'
+import { CC, RADIAL_COLORS } from './ccTheme'
 import type { HoverInfo } from './types'
 
 interface Props {
   sel: Selection
   onPick: (patch: Partial<Selection>) => void
   onHover: (h: HoverInfo | null) => void
+  hoverCity?: string | null
 }
 
 /** 連線顏色分級（白底維運慣例：綠／黃／紅／暗紅） */
@@ -36,7 +37,7 @@ const worst = (a: TNode, b: TNode) => HR[a.health] - HR[b.health] || a.rate - b.
 
 function metersOf(ids: string[]) { let t = 0; for (const id of ids) t += dcuStat(id).total; return t }
 
-export function OpsTree({ sel, onPick, onHover }: Props) {
+export function OpsTree({ sel, onPick, onHover, hoverCity }: Props) {
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 1000, h: 700 })
   useLayoutEffect(() => {
@@ -63,20 +64,20 @@ export function OpsTree({ sel, onPick, onHover }: Props) {
       info: [`DCU ${c.dcuTotal} 台・斷線 ${c.dcuTotal - c.dcuOnline}`, `DCU 連線率 ${(c.onlineRate * 100).toFixed(1)}%`] })) })
     if (!sel.city) return out
 
-    const offices = officesOfCity(sel.city)
+    const offices = officesOfCity(sel.city).filter((o) => !sel.district || o.dcus.some((d) => d.district === sel.district))
     const office = sel.office ?? (offices.length === 1 ? offices[0].code : null)
     out.push({ title: `區處 ${offices.length}`, selected: office, r: 13, nodes: offices.map((o) => {
       const r = o.dcus.filter((d) => d.online).length / o.dcus.length
       return { key: o.code, label: officeLabel(o.code), sub: `${(r * 100).toFixed(1)}%`, health: rateHealth(r), rate: r * 100, meters: metersOf(o.dcus.map((d) => d.id)),
         pick: { office: o.code, dcuId: null, meterId: null }, info: [`${sel.city}・DCU ${o.dcus.length} 台`, `DCU 連線率 ${(r * 100).toFixed(1)}%`] }
     }) })
-    if (!office) return out
-
-    const ds = offices.find((o) => o.code === office)!.dcus.filter((d) => !sel.district || d.district === sel.district)
+    const chosenOffice = offices.find((o) => o.code === office)
+    if (!chosenOffice) return out
+    const ds = chosenOffice.dcus.filter((d) => !sel.district || d.district === sel.district)
     out.push({ title: `DCU ${ds.length}${sel.district ? `・${sel.district}` : ''}`, selected: sel.dcuId, r: 10, nodes: ds.map((d) => {
       const s = dcuStat(d.id), h = dcuHealth(d)
       return { key: d.id, label: d.id, sub: d.online ? `${s.connectRate.toFixed(1)}%` : '斷線', health: h, rate: d.online ? s.connectRate : 0, meters: s.total,
-        pick: { office, district: d.district, dcuId: d.id, meterId: null },
+        pick: { office: chosenOffice.code, district: d.district, dcuId: d.id, meterId: null },
         info: [`${d.city}${d.district}`, d.online ? `電表連線率 ${s.connectRate.toFixed(1)}%（${s.online}/${s.total}）` : `斷線，最後連線 ${d.lastSeen.replace(/-/g, '/')}`] }
     }).sort(worst) })
     if (!sel.dcuId) return out
@@ -92,9 +93,9 @@ export function OpsTree({ sel, onPick, onHover }: Props) {
   }, [sel])
 
   const { w, h } = size
-  const padX = 132, padTop = 40, padBottom = 84
+  const padX = Math.min(132, w * 0.26), padTop = 40, padBottom = 66
   const rowH = Math.min(150, (h - padTop - padBottom) / Math.max(rows.length - 1, 1))
-  const usableW = w - padX - 240 // 右側留給層級溫度計
+  const usableW = w - padX - 20
 
   // 每列分頁：節點間距至少 64px（電表 58px），選中的一定在當頁
   const laid = rows.map((row, i) => {
@@ -121,12 +122,12 @@ export function OpsTree({ sel, onPick, onHover }: Props) {
   }
 
   return (
-    <div ref={ref} className="absolute inset-0" style={{ background: '#ffffff' }}>
+    <div ref={ref} className="absolute inset-0">
       <svg width={w} height={h} style={{ display: 'block' }}>
         {/* 列標題與分隔線 */}
         {laid.map((L, i) => (
           <g key={'h' + i}>
-            <line x1={padX - 10} x2={w - 20} y1={L.y} y2={L.y} stroke="#f1f5f9" />
+            <line x1={padX - 10} x2={w - 20} y1={L.y} y2={L.y} stroke={CC.line} />
             <text x={16} y={L.y + 4} fill={CC.sub} fontSize={12} fontWeight={600}>{L.row.title}</text>
           </g>
         ))}
@@ -142,16 +143,15 @@ export function OpsTree({ sel, onPick, onHover }: Props) {
               {L.shown.map((n, k) => {
                 const x = L.xs[k], y0 = P.y + P.row.r + 32, y1 = L.y - L.row.r - 2
                 const my = (y0 + y1) / 2
-                const d = `M${px},${y0} C${px},${my} ${x},${my} ${x},${y1}`
+                const d = `M${px},${y0} L${x},${y1}`
                 const wdt = n.meters > 1 ? 1 + 5 * Math.sqrt(n.meters / maxM) : 1.2
                 const onPath = n.key === L.row.selected
                 const problem = n.health === 'off' || n.health === 'alert'
-                // 曲線中點（三次貝茲 t=.5）
                 const cx = (px + x) / 2
                 return (
                   <g key={n.key}>
                     {k === 0 && <line x1={px} x2={px} y1={P.y + P.row.r + 30} y2={y0} stroke={CC.lineMid} />}
-                    <path d={d} fill="none" stroke={TIER[n.health]} strokeWidth={wdt} strokeOpacity={L.row.selected && !onPath ? 0.35 : 0.85} />
+                    <path d={d} fill="none" stroke={RADIAL_COLORS[n.health]} strokeWidth={wdt} strokeOpacity={L.row.selected && !onPath ? 0.35 : 0.85} />
                     {onPath && <path d={d} fill="none" stroke="#1d4ed8" strokeWidth={2} className="cc-dash" />}
                     {problem && <circle cx={cx} cy={my} r={3.6} fill="#ef4444" stroke="#fff" strokeWidth={1.2} />}
                   </g>
@@ -164,17 +164,19 @@ export function OpsTree({ sel, onPick, onHover }: Props) {
         {/* 節點 */}
         {laid.map((L, i) => L.shown.map((n, k) => {
           const x = L.xs[k], on = n.key === L.row.selected
-          const dim = !!L.row.selected && !on && i < laid.length - 1
+          const hot = i === 1 && n.key === hoverCity
+          const dim = !!L.row.selected && !on && !hot && i < laid.length - 1
           return (
             <g key={i + n.key} transform={`translate(${x},${L.y})`} style={{ cursor: 'pointer' }} opacity={dim ? 0.55 : 1}
               onClick={() => onPick(on && i > 0 ? collapse(i) : n.pick)}
-              onMouseMove={(e) => onHover({ x: e.clientX, y: e.clientY, title: n.label === n.key ? n.label : n.key, color: TIER[n.health], lines: n.info })}
+              onMouseMove={(e) => onHover({ x: e.clientX, y: e.clientY, title: n.label === n.key ? n.label : n.key, color: RADIAL_COLORS[n.health], lines: n.info })}
               onMouseLeave={() => onHover(null)}>
               {on && <circle r={L.row.r + 5} fill="none" stroke="#2563eb" strokeWidth={2} />}
+              {hot && <circle r={L.row.r + 4} fill="none" stroke={CC.accent} strokeWidth={2} />}
               <circle r={L.row.r} fill={on ? '#2563eb' : NODE_FILL[n.health]} stroke={on ? '#1d4ed8' : NODE_STROKE[n.health]} strokeWidth={1.4}
                 strokeDasharray={n.health === 'none' ? '3 2' : undefined} />
               <text y={L.row.r + 14} textAnchor="middle" fontSize={i === 4 ? 10 : 11.5} fill={CC.text} fontWeight={on ? 700 : 400}>{n.label}</text>
-              <text y={L.row.r + 27} textAnchor="middle" fontSize={10} fill={TIER[n.health] === TIER.none ? CC.sub : TIER[n.health]} className="cc-num">{n.sub}</text>
+              <text y={L.row.r + 27} textAnchor="middle" fontSize={10} fill={RADIAL_COLORS[n.health]} className="cc-num">{n.sub}</text>
             </g>
           )
         }))}
@@ -198,15 +200,22 @@ export function OpsTree({ sel, onPick, onHover }: Props) {
         </button>
       )}
 
-      {/* 圖例 */}
-      <div className="absolute left-3 bottom-3 flex items-center gap-4 text-[11px] px-3 py-1.5 rounded-md border" style={{ background: '#fff', borderColor: CC.line, color: CC.sub }}>
-        <span className="font-semibold" style={{ color: CC.text }}>連線</span>
-        {TIER_LABEL.map(([k, t]) => <span key={k} className="flex items-center gap-1"><i className="inline-block w-4 h-[3px] rounded" style={{ background: TIER[k] }} />{t}</span>)}
+    </div>
+  )
+}
+
+export function OpsTreeLegend() {
+  return (
+    <div className="cone-filters ops-tree-legend">
+      <details className="cone-legend">
+        <summary>圖例 <ChevronDown size={13} /></summary>
+        <div className="grid grid-cols-2 gap-1 mb-2">
+          {TIER_LABEL.map(([k, t]) => <span key={k} className="flex items-center gap-1"><i className="inline-block w-4 h-[3px] rounded" style={{ background: RADIAL_COLORS[k] }} />{t}</span>)}
+        </div>
         <span className="flex items-center gap-1"><i className="inline-block w-2 h-2 rounded-full" style={{ background: '#ef4444' }} />線上紅點＝異常／斷線</span>
-        <span>線寬＝涵蓋電表數</span>
-        <span>再點一次已選節點可收合</span>
+        <p>線寬＝涵蓋電表數</p>
         <span className="flex items-center gap-1"><i className="inline-block w-3 h-3 rounded-full border" style={{ background: NODE_FILL.normal, borderColor: NODE_STROKE.normal }} />→<i className="inline-block w-3 h-3 rounded-full" style={{ background: NODE_FILL.off }} />節點越深越差</span>
-      </div>
+      </details>
     </div>
   )
 }

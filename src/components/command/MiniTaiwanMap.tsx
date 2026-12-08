@@ -18,12 +18,13 @@ interface Props {
   onPick: (city: string) => void
   /** 操作版（淺色）：改用操作版連線分級色，框線與字改深色 */
   light?: boolean
+  palette?: Record<Health, string>
 }
 
 const INSET = ['金門縣', '連江縣']
 
-export function MiniTaiwanMap({ selected, hovered, onHover, onPick, light }: Props) {
-  const PAL = light ? TIER : HC
+export function MiniTaiwanMap({ selected, hovered, onHover, onPick, light, palette }: Props) {
+  const PAL = palette ?? (light ? TIER : HC)
   const HI = light ? '#1d4ed8' : '#ffffff'
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 250, h: 360 })

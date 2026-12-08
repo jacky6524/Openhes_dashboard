@@ -1,14 +1,13 @@
 /**
  * 戰情室 —— 縣市 → 區處 → DCU → 電表 分層瀏覽（2026-12-07 提案版，3D 星系）。
  *
- * 兩個版本：
  *   展示版（深色 3D 星系）：全景／探索（風鈴圖）／俯視／預警／拓撲樹
- *   操作版（淺色，主要展示）：立體鑽取（逐層飛入，參考 戰情室參考/參考.gif）／平面樹／拓撲樹；
- *     只有右側一欄面板（2026-12-07 依參考稿改版，左欄移除）
+ *   展示版 2.0：用白底光球呈現目前層級與下一層資料
+ *   操作版（淺色）：立體鑽取／立體樹／平面樹／拓撲樹，共用圖面工具與層級資訊。
  * 資料跟著案別區處篩選。
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Boxes, Orbit, Sparkles, CircleDot, Siren, Network, GitFork, MonitorPlay, Wrench, Maximize2, Minimize2, ChevronRight, AlertTriangle, Unplug } from 'lucide-react'
+import { Boxes, Orbit, Sparkles, CircleDot, Siren, Network, GitFork, MonitorPlay, Wrench, Maximize2, Minimize2, AlertTriangle, Unplug, ArrowDownWideNarrow } from 'lucide-react'
 import { DCUS, cityStats, classifySeverity, dcuById, fleetVersion, meterById } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import {
@@ -18,18 +17,23 @@ import {
 import { useCaseFilter } from '@/store/useCaseFilter'
 import { CaseDropdown } from '@/components/CaseDropdown'
 import { Galaxy3D, type GalaxyMode } from '@/components/command/Galaxy3D'
+import { PriorityOrbView, type PriorityLayer } from '@/components/command/PriorityOrbView'
 import type { HoverInfo } from '@/components/command/types'
 import { TopologyView } from '@/components/command/TopologyView'
-import { OpsTree, TIER } from '@/components/command/OpsTree'
+import { OpsTree, OpsTreeLegend } from '@/components/command/OpsTree'
 import { OpsDrill3D, type DrillDim } from '@/components/command/OpsDrill3D'
-import { OpsCone3D, ConeLegend, DEFAULT_CONE, type ConeOpt, type ConeView } from '@/components/command/OpsCone3D'
-import { OpsPanel, meterLabel } from '@/components/command/OpsPanel'
+import { OpsCone3D, coneIssueSelection, DEFAULT_CONE, type ConeOpt } from '@/components/command/OpsCone3D'
+import { OpsPanel, OpsScopeSummary, meterLabel } from '@/components/command/OpsPanel'
+import { OpsWorkspace, type OpsCrumb, type OpsWorkspaceTools } from '@/components/command/OpsWorkspace'
 import { MiniTaiwanMap } from '@/components/command/MiniTaiwanMap'
 import { LevelGauge, type GaugeLevel } from '@/components/command/LevelGauge'
-import { CC, CC_STYLE, HC, HEALTH_LABEL } from '@/components/command/ccTheme'
+import { ConeLevelTimeline } from '@/components/command/ConeLevelTimeline'
+import { SlidingMenu } from '@/components/command/SlidingMenu'
+import { CC, CC_STYLE, HC, HEALTH_LABEL, PRIORITY_COLORS, SHOWCASE_COLORS } from '@/components/command/ccTheme'
+import '@/components/command/commandTree.css'
 
-type ViewMode = GalaxyMode | 'topo' | 'tree' | 'drill' | 'cone'
-type Version = 'show' | 'ops'
+type ViewMode = GalaxyMode | 'priority' | 'topo' | 'tree' | 'drill' | 'cone'
+type Version = 'show' | 'showcase' | 'ops'
 const SHOW_MODES: { id: ViewMode; label: string; icon: JSX.Element; hint: string }[] = [
   { id: 'panorama', label: '全景', icon: <Sparkles size={15} />, hint: '全台星系：縣市繞行全台，區處與 DCU 圍繞縣市；選取後無關節點淡出。拖曳旋轉、滾輪縮放、右鍵平移' },
   { id: 'explore', label: '探索', icon: <Orbit size={15} />, hint: '風鈴圖：縣市為中心，區處為軌道，DCU 下垂；選 DCU 後逐頁展開電表' },
@@ -38,12 +42,21 @@ const SHOW_MODES: { id: ViewMode; label: string; icon: JSX.Element; hint: string
   { id: 'topo', label: '拓撲樹', icon: <Network size={15} />, hint: '由左而右的隸屬關係，依狀態由差到好排序' },
 ]
 const OPS_MODES: typeof SHOW_MODES = [
-  { id: 'drill', label: '立體鑽取', icon: <Boxes size={15} />, hint: '一次看一層：點節點鏡頭飛進去、下一層由它長出；麵包屑或再點中心回上層；右上切 3D／2D' },
-  { id: 'cone', label: '立體樹', icon: <Orbit size={15} />, hint: '上一版：倒掛圓錐立體樹，子層排成一圈掛在節點下方；左欄切探索／俯視、篩選層數與分級' },
+  { id: 'drill', label: '立體鑽取', icon: <Boxes size={15} />, hint: '一次看一層：點節點鑽入、點中心回上層；右上可切換探索／俯視' },
+  { id: 'cone', label: '立體樹', icon: <Orbit size={15} />, hint: '從斜角探索同一棵樹，或從正上方查看放射分支' },
   { id: 'tree', label: '平面樹', icon: <GitFork size={15} />, hint: '由上而下逐層展開；連線顏色＝連線率分級、線寬＝電表數、紅點＝異常；再點一次已選節點可收合' },
   { id: 'topo', label: '拓撲樹', icon: <Network size={15} />, hint: '由左而右的隸屬關係，依狀態由差到好排序' },
 ]
-const MODES = [...SHOW_MODES, ...OPS_MODES]
+const ORB_HINTS: Record<GalaxyMode, string> = {
+  panorama: '點選光球展開下一層・拖曳旋轉・滾輪縮放',
+  explore: '從斜角查看光球與直屬分支',
+  top: '從正上方查看光球與直屬分支',
+  alarm: '突出異常與斷線光球，可點選告警項目',
+}
+const SHOWCASE_MODES: typeof SHOW_MODES = [
+  { id: 'priority', label: '緊急排序', icon: <ArrowDownWideNarrow size={15} />, hint: '向下拖曳到俯視，向上回平視，左右旋轉' },
+  ...SHOW_MODES,
+]
 const EMPTY: Selection = { city: null, office: null, district: null, dcuId: null, meterId: null }
 
 export function CommandCenter() {
@@ -54,13 +67,23 @@ export function CommandCenter() {
 function CommandCenterBody() {
   const [sel, setSel] = useState<Selection>(EMPTY)
   const [ver, setVer] = useState<Version>('ops') // 2026-12-07 起以操作版為主要展示
-  const [mode, setMode] = useState<ViewMode>('drill')
+  const [mode, setMode] = useState<ViewMode>('cone')
   const [dim, setDim] = useState<DrillDim>('3d')
-  // 立體樹（上一版，2026-12-07 依使用者要求保留成另一個分頁）
   const [cone, setCone] = useState<ConeOpt>(DEFAULT_CONE)
-  const [coneView, setConeView] = useState<ConeView>('explore')
-  const switchVer = (v: Version) => { setVer(v); setMode(v === 'show' ? 'panorama' : 'drill'); setHover(null) }
-  const modes = ver === 'show' ? SHOW_MODES : OPS_MODES
+  const ops = ver === 'ops'
+  const showcase = ver === 'showcase'
+  const priority = showcase && mode === 'priority'
+  const palette = priority ? PRIORITY_COLORS : showcase ? SHOWCASE_COLORS : HC
+  const isCone = ver === 'ops' && mode === 'cone'
+  const issuePoster = isCone && cone.issueOnly
+  const switchVer = (v: Version) => {
+    setVer(v)
+    if (v === 'ops') setMode('cone')
+    else if (ver === 'ops' || (v === 'show' && mode === 'priority')) setMode('panorama')
+    clearHighlights()
+    if (v === 'ops') setSel((s) => coneIssueSelection(s, cone))
+  }
+  const modes = ver === 'ops' ? OPS_MODES : showcase ? SHOWCASE_MODES : SHOW_MODES
   const [hover, setHover] = useState<HoverInfo | null>(null)
   const [mapHover, setMapHover] = useState<string | null>(null)
   const [full, setFull] = useState(false)
@@ -71,7 +94,19 @@ function CommandCenterBody() {
     if (sel.dcuId && !DCUS.some((d) => d.id === sel.dcuId)) setSel((s) => ({ ...s, dcuId: null, meterId: null }))
   }, [sel.dcuId])
 
-  const pick = (patch: Partial<Selection>) => setSel((s) => ({ ...s, ...patch }))
+  const clearHighlights = () => { setHover(null); setMapHover(null) }
+  const pick = (patch: Partial<Selection>) => {
+    clearHighlights()
+    setSel((s) => {
+      const next = { ...s, ...patch }
+      return isCone ? coneIssueSelection(next, cone) : next
+    })
+  }
+  const changeCone = (next: ConeOpt) => {
+    clearHighlights()
+    setCone(next)
+    setSel((s) => coneIssueSelection(s, next))
+  }
   const dcus = useMemo(() => scopeDcus(sel), [sel.city, sel.office, sel.district]) // eslint-disable-line react-hooks/exhaustive-deps
   const meters = useMemo(() => scopeMeters(sel), [sel.city, sel.office, sel.district, sel.dcuId]) // eslint-disable-line react-hooks/exhaustive-deps
   const kpi = useMemo(() => {
@@ -81,8 +116,7 @@ function CommandCenterBody() {
   const alarms = useMemo(() => alarmsOf(sel, sel.dcuId ? dcus.filter((d) => d.id === sel.dcuId) : dcus), [sel, dcus])
 
   // 右側「下層排行」：列出目前最深層的下一層
-  type RankKind = 'city' | 'office' | 'district' | 'dcu' | 'meter'
-  const rank = useMemo((): { title: string; rows: RankRow[]; kind: RankKind } => {
+  const rank = useMemo((): { title: string; rows: RankRow[]; kind: PriorityLayer } => {
     if (!sel.city) return { title: '縣市 DCU 連線率', rows: cityRows().filter((r) => r.count).sort(byWorst), kind: 'city' }
     if (sel.dcuId) return { title: '收容電表（斷線優先）', rows: meters.map((m): RankRow => ({ key: m.id, name: m.id, sub: m.district, rate: m.online ? 100 : 0, health: meterHealth(m), count: 1 })).sort(byWorst), kind: 'meter' }
     if (!sel.office && !sel.district && officesOfCity(sel.city).length > 1) return { title: `${sel.city}・區處`, rows: officeRows(sel.city).sort(byWorst), kind: 'office' }
@@ -125,118 +159,121 @@ function CommandCenterBody() {
     return { levels, reading }
   }, [sel, dcus]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const modeHint = MODES.find((m) => m.id === mode)!.hint
+  const viewHint = (m: typeof SHOW_MODES[number]) => showcase && m.id in ORB_HINTS ? ORB_HINTS[m.id as GalaxyMode] : m.hint
+  const modeHint = viewHint(modes.find((m) => m.id === mode)!)
   const rootCls = full ? 'fixed inset-0 z-50' : 'h-full min-h-[640px] relative'
+  const workspace: OpsWorkspaceTools = {
+    mapDetails: <OpsPanel sel={sel} kpi={kpi} alarms={alarms} rank={rank} onRank={onRank} onAlarm={onAlarm}
+      mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
+    onCloseMap: () => setMapHover(null),
+    scopeSummary: !issuePoster && <OpsScopeSummary sel={sel} kpi={kpi} />,
+    levelPath: !issuePoster && <ConeLevelTimeline levels={gauge.levels} reading={gauge.reading} onRoot={() => pick(EMPTY)} />,
+  }
 
   return (
-    <div data-cc={ver === 'show' ? 'dark' : 'light'} className={rootCls} style={{ background: CC.page, color: CC.text, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+    <div data-cc={ver === 'show' ? 'dark' : showcase ? 'showcase' : 'light'} className={`${rootCls}${ops ? ' cc-tree-theme' : ''}`} style={{ background: CC.page, color: CC.text, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <style>{CC_STYLE}</style>
 
       {/* ---- 標題列 ---- */}
-      <div className="flex items-center gap-4 px-5 h-14 shrink-0" style={{ borderBottom: `1px solid ${CC.line}`, background: CC.headBg }}>
-        <div className="flex items-baseline gap-3">
+      <div className="cc-toolbar flex items-center gap-4 px-5 h-14 shrink-0" style={{ borderBottom: `1px solid ${CC.line}`, background: CC.headBg }}>
+        <div className="cc-toolbar-title flex items-baseline gap-3">
           <span className="text-[20px] font-bold tracking-[4px]" style={{ textShadow: CC.glow }}>AMI 戰情室</span>
           <span className="text-xs" style={{ color: CC.sub }}>縣市 › 區處 › DCU › 電表　分層瀏覽</span>
         </div>
         <div className="flex-1" />
         <CaseDropdown />
-        <div className="flex items-center gap-1 p-1 rounded-lg" style={{ background: CC.chip, border: `1px solid ${CC.line}` }}>
-          {([['ops', '操作版', <Wrench key="o" size={15} />, '淺色 3D 立體樹（預設），適合展示與日常維運查找'], ['show', '展示版', <MonitorPlay key="s" size={15} />, '深色 3D 星系，適合大螢幕氛圍']] as const).map(([v, label, icon, hint]) => (
-            <button key={v} onClick={() => switchVer(v)} title={hint} className="h-8 px-3 rounded-md flex items-center gap-1.5 text-[13px] font-medium"
-              style={ver === v ? { background: CC.accent, color: ver === 'show' ? '#04121f' : '#fff' } : { color: CC.sub }}>
+        <SlidingMenu label="戰情室版本">
+          {([
+            ['ops', '操作版', <Wrench size={15} />, '立體樹、3D 鑽取和平面樹'],
+            ['show', '展示版', <MonitorPlay size={15} />, '原版深色 3D 星系'],
+            ['showcase', '展示版 2.0', <MonitorPlay size={15} />, '白底 3D 資料光球'],
+          ] as const).map(([v, label, icon, hint]) => (
+            <button type="button" key={v} data-menu-item="" onClick={() => switchVer(v)} title={hint} aria-pressed={ver === v}
+              className="h-8 px-3 flex items-center gap-1.5 text-[13px] font-medium">
               {icon}{label}
             </button>
           ))}
-        </div>
-        <div className="flex items-center gap-1 p-1 rounded-lg" style={{ background: CC.chip, border: `1px solid ${CC.line}` }}>
+        </SlidingMenu>
+        <SlidingMenu label="戰情室視圖" className={showcase ? 'cc-showcase-views' : undefined}>
           {modes.map((m) => (
-            <button key={m.id} onClick={() => setMode(m.id)} title={m.hint}
-              className="h-8 px-3 rounded-md flex items-center gap-1.5 text-[13px] transition-colors"
-              style={mode === m.id ? { background: CC.fillOn, color: CC.hi, boxShadow: `inset 0 0 0 1px ${CC.lineStrong}` } : { color: CC.sub }}>
+            <button type="button" key={m.id} data-menu-item="" onClick={() => { setMode(m.id); clearHighlights(); if (m.id === 'cone') setSel((s) => coneIssueSelection(s, cone)) }} title={viewHint(m)} aria-pressed={mode === m.id}
+              className="h-8 px-3 flex items-center gap-1.5 text-[13px]">
               {m.icon}{m.label}
             </button>
           ))}
-        </div>
-        <span className="cc-num text-sm w-[150px] text-right" style={{ color: CC.sub }}>{now}</span>
+        </SlidingMenu>
+        <span className="cc-toolbar-time cc-num text-sm w-[150px] shrink-0 text-right" style={{ color: CC.sub }}>{now}</span>
         <button onClick={() => setFull((f) => !f)} title={full ? '離開全螢幕' : '全螢幕'} className="h-9 w-9 grid place-items-center rounded-md" style={{ border: `1px solid ${CC.line}`, color: CC.sub }}>
           {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </button>
       </div>
 
-      {ver === 'ops' ? (
-        <div className="flex-1 flex min-h-0">
-          {/* ---- 立體樹分頁才有的左欄：視角、篩選、圖例（上一版的左欄） ---- */}
-          {/* ---- 主畫面（參考稿：無外框、滿版） ---- */}
-          <div className="flex-1 min-w-0 relative overflow-hidden" style={{ background: CC.panel }}>
-            {mode === 'topo'
-              ? <TopologyView sel={sel} dcus={dcus} meters={meters} onPick={pick} onHover={setHover} />
-              : mode === 'tree'
-                ? <OpsTree sel={sel} onPick={pick} onHover={setHover} />
-                : mode === 'cone'
-                  ? <>
-                    <OpsCone3D sel={sel} opt={cone} onPick={pick} onHover={setHover} hoverCity={mapHover} view={coneView} />
-                    {/* 左欄移除（2026-12-07）：視角切換放右上、篩選＋圖例收成右下浮動卡 */}
-                    <div className="absolute right-[56px] top-3 flex h-8 rounded-md border bg-white overflow-hidden text-[12.5px] z-10" style={{ borderColor: CC.line }}>
-                      {([['explore', '探索', <Orbit key="e" size={14} />], ['top', '俯視', <CircleDot key="t" size={14} />]] as const).map(([v, label, icon]) => (
-                        <button key={v} onClick={() => setConeView(v)} className="px-3 flex items-center gap-1.5 font-medium"
-                          style={coneView === v ? { background: '#e0ecff', color: CC.accent, boxShadow: `inset 0 0 0 1px ${CC.accent}` } : { color: CC.sub }}>
-                          {icon}{label}
-                        </button>
-                      ))}
-                    </div>
-                    <ConeDock opt={cone} onChange={setCone} />
-                  </>
-                  : <OpsDrill3D sel={sel} onPick={pick} onHover={setHover} hoverCity={mapHover} dim={dim} onDim={setDim} />}
-            <LevelGauge levels={gauge.levels} reading={gauge.reading} palette={TIER} light onRoot={() => setSel(EMPTY)} />
-          </div>
-          {/* ---- 右側單欄面板 ---- */}
-          <div className="w-[340px] shrink-0 min-h-0" style={{ borderLeft: `1px solid ${CC.line}` }}>
-            <OpsPanel sel={sel} kpi={kpi} alarms={alarms} rank={rank} onRank={onRank} onAlarm={onAlarm}
-              mapHover={mapHover} onMapHover={setMapHover} onMapPick={(c) => { setMapHover(null); pick({ city: c, office: null, district: null, dcuId: null, meterId: null }) }} />
-          </div>
+      {ops ? (
+        <div className="relative flex-1 min-h-0">
+          {isCone
+            ? <OpsCone3D sel={sel} opt={cone} onChange={changeCone} onPick={pick} onHover={setHover} hoverCity={mapHover} workspace={workspace} />
+            : mode === 'drill'
+            ? <OpsDrill3D sel={sel} onPick={pick} onHover={setHover} hoverCity={mapHover} dim={dim} onDim={setDim} workspace={workspace} />
+            : <OpsWorkspace key={mode} {...workspace} label={mode === 'topo' ? '拓撲樹' : '平面樹'} onPick={pick}
+                crumbs={opsCrumbs(sel)} help={<p>{modeHint}</p>}>
+                <div className="ops-flat-viewport" tabIndex={0} role="region" aria-label={mode === 'topo' ? '拓撲樹圖面' : '平面樹圖面'}>
+                  <div className={`ops-flat-diagram${mode === 'topo' ? ' ops-topology-diagram' : ''}`} data-expanded={!!sel.city}>
+                    {mode === 'topo'
+                      ? <TopologyView sel={sel} dcus={dcus} meters={meters} onPick={pick} onHover={setHover} ops hoverCity={mapHover} />
+                      : <OpsTree sel={sel} onPick={pick} onHover={setHover} hoverCity={mapHover} />}
+                  </div>
+                </div>
+                {mode === 'tree' && <OpsTreeLegend />}
+              </OpsWorkspace>}
         </div>
       ) : (
-      <div className="flex-1 flex min-h-0 gap-3 p-3">
+      <div className="cc-show-body flex-1 flex min-h-0 gap-3 p-3">
         {/* ---- 左：KPI＋篩選／健康分布＋圖例（層級路徑改成主畫面右側的溫度計）；放不下時整欄捲動 ---- */}
-        <div className="w-[264px] shrink-0 flex flex-col gap-3 min-h-0 overflow-y-auto cc-scroll -mr-1 pr-1">
+        <div className="cc-show-left w-[264px] shrink-0 flex flex-col gap-3 min-h-0 overflow-y-auto cc-scroll -mr-1 pr-1">
 
           <Panel title={sel.dcuId ? `DCU ${sel.dcuId}` : sel.city ? `${sel.city}${sel.office ? '・' + officeLabel(sel.office) : ''}${sel.district ? '・' + sel.district : ''} 範圍` : '全台範圍'}>
             <div className="grid grid-cols-2 gap-2">
-              <Kpi label="DCU 數" value={kpi.dcuTotal.toLocaleString()} sub={`斷線 ${kpi.dcuOffline}`} warn={kpi.dcuOffline > 0} />
+              <Kpi label="DCU 數" value={kpi.dcuTotal.toLocaleString()} sub={`斷線 ${kpi.dcuOffline}`} subColor={kpi.dcuOffline > 0 ? palette.off : undefined} />
               <Kpi label="DCU 連線率" value={kpi.dcuRate.toFixed(1)} unit="%" />
-              <Kpi label="電表數" value={kpi.meterTotal.toLocaleString()} sub={`斷線 ${kpi.meterOffline.toLocaleString()}`} warn={kpi.meterOffline > 0} />
+              <Kpi label="電表數" value={kpi.meterTotal.toLocaleString()} sub={`斷線 ${kpi.meterOffline.toLocaleString()}`} subColor={kpi.meterOffline > 0 ? palette.off : undefined} />
               <Kpi label="電表連線率" value={kpi.meterRate.toFixed(1)} unit="%" />
               <Kpi label="LP 讀表率" value={kpi.lpRate.toFixed(1)} unit="%" />
-              <Kpi label="歸屬錯誤" value={kpi.misassigned.toLocaleString()} warn={kpi.misassigned > 0} />
+              <Kpi label="歸屬錯誤" value={kpi.misassigned.toLocaleString()} />
             </div>
             <div className="text-[11px] mt-2" style={{ color: CC.sub }}>電表依白名單統計、排除停用</div>
           </Panel>
 
-          {sel.meterId ? <MeterCard id={sel.meterId} /> : <LayerHealth sel={sel} dcus={dcus} meters={meters} />}
+          {sel.meterId ? <MeterCard id={sel.meterId} palette={palette} /> : <LayerHealth sel={sel} dcus={dcus} meters={meters} palette={palette} />}
           {/* 圖例（2026-12-07 從主畫面移到左欄） */}
           <Panel title="圖例">
             <div className="grid grid-cols-3 gap-x-2 gap-y-1.5 text-[11.5px]">
               {(['normal', 'warn', 'alert', 'off', 'none'] as Health[]).map((h) => (
-                <span key={h} className="flex items-center gap-1.5 whitespace-nowrap"><i className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: HC[h] }} />{HEALTH_LABEL[h]}</span>
+                <span key={h} className="flex items-center gap-1.5 whitespace-nowrap"><i className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: palette[h] }} />{HEALTH_LABEL[h]}</span>
               ))}
             </div>
           </Panel>
         </div>
 
         {/* ---- 中：視角主畫面 ---- */}
-        <div className="flex-1 min-w-0 relative rounded-lg overflow-hidden" style={{ border: `1px solid ${CC.line}`, background: CC.panel }}>
-          {mode === 'topo'
-            ? <TopologyView sel={sel} dcus={dcus} meters={meters} onPick={pick} onHover={setHover} />
-            : <Galaxy3D sel={sel} mode={mode as GalaxyMode} onPick={pick} onHover={setHover} hoverCity={mapHover} />}
-          <LevelGauge levels={gauge.levels} reading={gauge.reading} palette={HC} light={false} onRoot={() => setSel(EMPTY)} />
-          {<div className="absolute right-3 bottom-3 text-[11px] pointer-events-none" style={{ color: CC.sub }}>{modeHint}</div>}
+        <div className="cc-show-stage flex-1 min-w-0 relative rounded-lg overflow-hidden" style={{ border: `1px solid ${CC.line}`, background: CC.panel }}>
+          {priority
+            ? <PriorityOrbView scopeKey={[sel.city, sel.office, sel.district, sel.dcuId].join('|')}
+                rows={rank.rows} layer={rank.kind} selectedId={sel.meterId} hoverCity={mapHover} onRank={onRank} onPick={pick} onHover={setHover}
+                path={<ShowcasePath levels={gauge.levels} onRoot={() => pick(EMPTY)} inline />} />
+            : mode === 'topo'
+            ? <TopologyView sel={sel} dcus={dcus} meters={meters} onPick={pick} onHover={setHover} showcase={showcase} />
+            : <Galaxy3D key={ver} sel={sel} mode={mode as GalaxyMode} onPick={pick} onHover={setHover} hoverCity={mapHover} showcase={showcase} />}
+          {!priority && (showcase
+            ? <ShowcasePath levels={gauge.levels} onRoot={() => pick(EMPTY)} bottom={mode === 'topo'} />
+            : <LevelGauge levels={gauge.levels} reading={gauge.reading} palette={palette} light={false} onRoot={() => setSel(EMPTY)} />)}
+          {!priority && !(showcase && mode === 'topo') && <div className="absolute right-3 bottom-3 text-[11px] pointer-events-none" style={{ color: CC.sub }}>{modeHint}</div>}
         </div>
 
         {/* ---- 右：下層排行＋告警 ---- */}
-        <div className="w-[284px] shrink-0 flex flex-col gap-3 min-h-0">
+        <div className="cc-show-right w-[284px] shrink-0 flex flex-col gap-3 min-h-0">
           {rank.kind === 'city' ? (
             <Panel title="全台縣市・DCU 連線率" grow>
-              <MiniTaiwanMap selected={sel.city} hovered={mapHover} onHover={setMapHover}
+              <MiniTaiwanMap selected={sel.city} hovered={mapHover} onHover={setMapHover} light={showcase} palette={palette}
                 onPick={(c) => { setMapHover(null); pick({ city: c, office: null, district: null, dcuId: null, meterId: null }) }} />
             </Panel>
           ) : (
@@ -249,11 +286,11 @@ function CommandCenterBody() {
                   <button key={r.key} onClick={() => onRank(r)} className="w-full flex items-center gap-2 h-8 px-2 rounded text-left text-[12.5px]"
                     style={on ? { background: CC.fillOn } : undefined}>
                     <span className="cc-num w-5 text-right text-[11px]" style={{ color: CC.sub }}>{i + 1}</span>
-                    <i className={`w-2 h-2 rounded-full shrink-0 ${r.health === 'off' ? 'cc-blink' : ''}`} style={{ background: HC[r.health] }} />
+                    <i className={`w-2 h-2 rounded-full shrink-0 ${r.health === 'off' ? 'cc-blink' : ''}`} style={{ background: palette[r.health] }} />
                     <span className="flex-1 truncate whitespace-nowrap">{r.name}<span className="ml-1.5 text-[11px]" style={{ color: CC.sub }}>{r.sub}</span></span>
                     {rank.kind !== 'meter'
-                      ? <span className="cc-num text-[12px] w-14 text-right" style={{ color: HC[r.health] }}>{r.health === 'off' ? '斷線' : `${r.rate.toFixed(1)}%`}</span>
-                      : <span className="text-[12px] w-14 text-right" style={{ color: HC[r.health] }}>{meterLabel(r.health)}</span>}
+                      ? <span className="cc-num text-[12px] w-14 text-right" style={{ color: palette[r.health] }}>{r.health === 'off' ? '斷線' : `${r.rate.toFixed(1)}%`}</span>
+                      : <span className="text-[12px] w-14 text-right" style={{ color: palette[r.health] }}>{meterLabel(r.health)}</span>}
                   </button>
                 )
               })}
@@ -265,9 +302,9 @@ function CommandCenterBody() {
               {alarms.length === 0 && <div className="text-xs py-4 text-center" style={{ color: CC.sub }}>範圍內無告警</div>}
               {alarms.slice(0, 200).map((a) => (
                 <button key={a.id} onClick={() => onAlarm(a)}
-                  className="text-left rounded px-2.5 py-1.5 text-[12px]" style={{ background: 'rgba(239,68,68,.07)', borderLeft: `3px solid ${a.kind === 'dcuOffline' ? HC.off : HC.warn}` }}>
+                  className="text-left rounded px-2.5 py-1.5 text-[12px]" style={{ background: 'rgba(239,68,68,.07)', borderLeft: `3px solid ${a.kind === 'dcuOffline' ? palette.off : palette.warn}` }}>
                   <div className="flex items-center gap-1.5 whitespace-nowrap">
-                    {a.kind === 'dcuOffline' ? <Unplug size={12} color={HC.off} /> : <AlertTriangle size={12} color={HC.warn} />}
+                    {a.kind === 'dcuOffline' ? <Unplug size={12} color={palette.off} /> : <AlertTriangle size={12} color={palette.warn} />}
                     <span className="flex-1 truncate font-medium">{a.title}</span>
                     <span className="cc-num text-[11px]" style={{ color: CC.sub }}>{a.time.replace(/-/g, '/').slice(5)}</span>
                   </div>
@@ -280,7 +317,7 @@ function CommandCenterBody() {
       </div>
       )}
       {hover && (
-        ver === 'ops' ? (
+        ver === 'ops' || showcase ? (
           // 參考稿的白色資訊卡：標題黑字、內容灰字、左側色條＝狀態
           <div className="fixed z-[60] pointer-events-none rounded px-3 py-2 text-[12px] bg-white" style={{ left: hover.x + 14, top: hover.y - 10, boxShadow: '0 2px 10px rgba(15,23,42,.16)', borderLeft: `3px solid ${hover.color ?? CC.accent}` }}>
             <div className="font-bold mb-1" style={{ color: CC.text }}>{hover.title}</div>
@@ -299,6 +336,34 @@ function CommandCenterBody() {
 
 /* ---------------- 小元件 ---------------- */
 
+function opsCrumbs(sel: Selection): OpsCrumb[] {
+  const crumbs: OpsCrumb[] = [{ key: 'root', label: '全台', pick: EMPTY }]
+  if (sel.city) crumbs.push({ key: 'city', label: sel.city, pick: { ...EMPTY, city: sel.city } })
+  const office = sel.office ?? (sel.dcuId ? dcuById.get(sel.dcuId)?.officeCode : undefined)
+  if (office) crumbs.push({ key: 'office', label: officeLabel(office), pick: { office, district: null, dcuId: null, meterId: null } })
+  if (sel.district) crumbs.push({ key: 'district', label: sel.district, pick: { dcuId: null, meterId: null } })
+  if (sel.dcuId) crumbs.push({ key: 'dcu', label: sel.dcuId, pick: { meterId: null } })
+  if (sel.meterId) crumbs.push({ key: 'meter', label: sel.meterId, pick: {} })
+  return crumbs
+}
+
+function ShowcasePath({ levels, onRoot, bottom, inline }: { levels: GaugeLevel[]; onRoot: () => void; bottom?: boolean; inline?: boolean }) {
+  const placement = inline ? 'min-w-0' : `absolute left-3 ${bottom ? 'bottom-3' : 'top-3'} max-w-[calc(100%-82px)]`
+  return (
+    <nav aria-label="展示版層級" className={`${placement} flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg px-3 py-1.5 text-[12px]`} style={{ background: CC.tip, border: `1px solid ${CC.line}` }}>
+      <button type="button" onClick={onRoot} title="回到全台" className="font-semibold hover:underline" style={{ color: CC.hi }}>全台</button>
+      {levels.filter((level) => level.value).map((level) => (
+        <span className="flex items-center gap-2" key={level.label}>
+          <span aria-hidden="true" style={{ color: CC.sub }}>›</span>
+          {level.onClick
+            ? <button type="button" onClick={level.onClick} className="hover:underline" style={{ color: CC.hi }}>{level.value}</button>
+            : <span>{level.value}</span>}
+        </span>
+      ))}
+    </nav>
+  )
+}
+
 function Panel({ title, children, grow }: { title: string; children: React.ReactNode; grow?: boolean }) {
   return (
     <div className={`rounded-lg p-3 flex flex-col ${grow ? 'flex-1 min-h-0' : ''}`} style={{ background: CC.panel, border: `1px solid ${CC.line}`, boxShadow: CC.panelShadow }}>
@@ -311,18 +376,18 @@ function Panel({ title, children, grow }: { title: string; children: React.React
   )
 }
 
-function Kpi({ label, value, unit, sub, warn }: { label: string; value: string; unit?: string; sub?: string; warn?: boolean }) {
+function Kpi({ label, value, unit, sub, subColor = CC.sub }: { label: string; value: string; unit?: string; sub?: string; subColor?: string }) {
   return (
     <div className="rounded-md px-2.5 py-2" style={{ background: CC.fill, border: `1px solid ${CC.line}` }}>
       <div className="text-[11px] whitespace-nowrap" style={{ color: CC.sub }}>{label}</div>
       <div className="cc-num text-[19px] font-semibold leading-tight" style={{ textShadow: CC.glow }}>{value}<span className="text-[11px] ml-0.5" style={{ color: CC.sub }}>{unit}</span></div>
-      {sub && <div className="text-[11px] whitespace-nowrap" style={{ color: warn ? HC.off : CC.sub }}>{sub}</div>}
+      {sub && <div className="text-[11px] whitespace-nowrap" style={{ color: subColor }}>{sub}</div>}
     </div>
   )
 }
 
 /** 各層健康分布（堆疊條）—— 一眼看出問題落在哪一層 */
-function LayerHealth({ sel, dcus, meters }: { sel: Selection; dcus: ReturnType<typeof scopeDcus>; meters: ReturnType<typeof scopeMeters> }) {
+function LayerHealth({ sel, dcus, meters, palette }: { sel: Selection; dcus: ReturnType<typeof scopeDcus>; meters: ReturnType<typeof scopeMeters>; palette: Record<Health, string> }) {
   const rows = useMemo(() => {
     const count = (hs: Health[]) => { const c: Record<Health, number> = { normal: 0, warn: 0, alert: 0, off: 0, none: 0 }; hs.forEach((h) => c[h]++); return c }
     return [
@@ -344,7 +409,7 @@ function LayerHealth({ sel, dcus, meters }: { sel: Selection; dcus: ReturnType<t
               </div>
               <div className="flex h-2.5 rounded-sm overflow-hidden" style={{ background: CC.track }}>
                 {total > 0 && (['normal', 'warn', 'alert', 'off', 'none'] as Health[]).map((h) => c[h] > 0 && (
-                  <div key={h} title={`${HEALTH_LABEL[h]} ${c[h]}`} style={{ width: `${(c[h] / total) * 100}%`, background: HC[h] }} />
+                  <div key={h} title={`${HEALTH_LABEL[h]} ${c[h]}`} style={{ width: `${(c[h] / total) * 100}%`, background: palette[h] }} />
                 ))}
               </div>
             </div>
@@ -356,45 +421,7 @@ function LayerHealth({ sel, dcus, meters }: { sel: Selection; dcus: ReturnType<t
   )
 }
 
-/** 立體樹右下浮動卡：上下游層數、分級顯示開關；圖例可展開 */
-function ConeDock({ opt, onChange }: { opt: ConeOpt; onChange: (o: ConeOpt) => void }) {
-  const [legend, setLegend] = useState(false)
-  const TIERS: [Health, string][] = [['normal', '≥ 97%'], ['warn', '90–97%'], ['alert', '< 90%'], ['off', '斷線'], ['none', '停用']]
-  const sel = (label: string, key: 'up' | 'down', options: number[]) => (
-    <label className="flex-1 flex items-center gap-1.5 text-[11.5px]">
-      <span className="whitespace-nowrap" style={{ color: CC.sub }}>{label}</span>
-      <select value={opt[key]} onChange={(e) => onChange({ ...opt, [key]: Number(e.target.value) })} className="h-7 flex-1 min-w-0 rounded border px-1 text-[12px] bg-white" style={{ borderColor: CC.line, color: CC.text }}>
-        {options.map((n) => <option key={n} value={n}>{n} 層</option>)}
-      </select>
-    </label>
-  )
-  const changed = JSON.stringify(opt) !== JSON.stringify(DEFAULT_CONE)
-  return (
-    <div className="absolute right-4 bottom-4 w-[236px] rounded-md border bg-white/95 px-3 py-2.5 text-[11.5px] shadow-sm z-20" style={{ borderColor: CC.line, color: CC.text }}>
-      <div className="flex gap-2 mb-2">{sel('上游', 'up', [1, 2, 3, 4])}{sel('下游', 'down', [1, 2])}</div>
-      <div className="flex items-center mb-1 text-[10.5px]" style={{ color: CC.sub }}>
-        連線分級（點選篩選）
-        {changed && <button onClick={() => onChange(DEFAULT_CONE)} className="ml-auto hover:underline" style={{ color: CC.accent }}>重設</button>}
-      </div>
-      <div className="grid grid-cols-2 gap-x-2">
-        {TIERS.map(([h, t]) => {
-          const on = opt.tiers[h]
-          return (
-            <button key={h} onClick={() => onChange({ ...opt, tiers: { ...opt.tiers, [h]: !on } })} className="flex items-center gap-2 h-6 text-left whitespace-nowrap" style={{ opacity: on ? 1 : 0.4 }} title={on ? '點一下隱藏' : '點一下顯示'}>
-              <i className="w-2.5 h-2.5 rounded-sm" style={{ background: TIER[h] }} />{t}
-            </button>
-          )
-        })}
-      </div>
-      <button onClick={() => setLegend((v) => !v)} className="mt-1.5 pt-1.5 w-full flex items-center text-[11.5px] font-semibold" style={{ borderTop: `1px solid ${CC.line}` }}>
-        圖例<ChevronRight size={13} className="ml-auto transition-transform" style={{ transform: legend ? 'rotate(-90deg)' : 'rotate(90deg)', color: CC.sub }} />
-      </button>
-      {legend && <div className="mt-2"><ConeLegend /></div>}
-    </div>
-  )
-}
-
-function MeterCard({ id }: { id: string }) {
+function MeterCard({ id, palette }: { id: string; palette: Record<Health, string> }) {
   const m = meterById.get(id)
   if (!m) return null
   const h = meterHealth(m)
@@ -412,7 +439,7 @@ function MeterCard({ id }: { id: string }) {
   return (
     <Panel title={`電表 ${id}`} grow>
       <div className="flex items-center gap-2 mb-2">
-        <span className="px-2 h-6 rounded text-[12px] grid place-items-center" style={{ background: HC[h] + '33', color: HC[h], border: `1px solid ${HC[h]}` }}>
+        <span className="px-2 h-6 rounded text-[12px] grid place-items-center" style={{ background: palette[h] + '33', color: palette[h], border: `1px solid ${palette[h]}` }}>
           {meterLabel(h)}
         </span>
       </div>

@@ -4,8 +4,8 @@
  */
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Dcu, Meter } from '@/data/dcuFleet'
-import { byWorst, cityRows, dcuRows, meterHealth, officeName, officesOfCity, type Health, type RankRow, type Selection } from '@/data/commandCenter'
-import { CC, HC } from './ccTheme'
+import { byWorst, cityRows, dcuRows, meterHealth, officeName, officesOfCity, type RankRow, type Selection } from '@/data/commandCenter'
+import { CC, HC, RADIAL_COLORS, SHOWCASE_COLORS } from './ccTheme'
 import type { HoverInfo } from './types'
 
 interface Props {
@@ -14,6 +14,9 @@ interface Props {
   meters: Meter[]
   onPick: (patch: Partial<Selection>) => void
   onHover: (h: HoverInfo | null) => void
+  showcase?: boolean
+  ops?: boolean
+  hoverCity?: string | null
 }
 
 const MAX_DCU_ROWS = 26
@@ -22,7 +25,9 @@ const curve = (x1: number, y1: number, x2: number, y2: number) => {
   return `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`
 }
 
-export function TopologyView({ sel, dcus, meters, onPick, onHover }: Props) {
+export function TopologyView({ sel, dcus, meters, onPick, onHover, showcase = false, ops = false, hoverCity }: Props) {
+  const palette = ops ? RADIAL_COLORS : showcase ? SHOWCASE_COLORS : HC
+  const edge = ops || showcase ? (x1: number, y1: number, x2: number, y2: number) => `M${x1},${y1} L${x2},${y2}` : curve
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 1000, h: 700 })
   useLayoutEffect(() => {
@@ -105,7 +110,7 @@ export function TopologyView({ sel, dcus, meters, onPick, onHover }: Props) {
         {/* 縣市 → 區處 */}
         {cities.flatMap((c) => (cityOffices.get(c.name) ?? []).map((o) => {
           const on = c.key === sel.city && (!sel.office || sel.office === o)
-          return <path key={'co' + c.key + o} d={curve(xs[0] + colW, cityY.get(c.name)!, xs[1], officeY.get(o)!)} fill="none"
+          return <path key={'co' + c.key + o} d={edge(xs[0] + colW, cityY.get(c.name)!, xs[1], officeY.get(o)!)} fill="none"
             stroke={on ? CC.hi : CC.lineMid} strokeWidth={on ? 2 : 1} className={on ? 'cc-dash' : undefined} />
         }))}
         {/* 區處 → DCU */}
@@ -113,19 +118,19 @@ export function TopologyView({ sel, dcus, meters, onPick, onHover }: Props) {
           const on = r.key === sel.dcuId
           const o = dcuOffice.get(r.key)
           if (!o || !officeY.has(o)) return null
-          return <path key={'od' + r.key} d={curve(xs[1] + colW, officeY.get(o)!, xs[2], dcuY.get(r.key)!)} fill="none"
+          return <path key={'od' + r.key} d={edge(xs[1] + colW, officeY.get(o)!, xs[2], dcuY.get(r.key)!)} fill="none"
             stroke={on ? CC.hi : r.health === 'off' ? 'rgba(239,68,68,.45)' : CC.lineMid} strokeWidth={on ? 2 : 1} className={on ? 'cc-dash' : undefined} />
         })}
         {/* DCU → 電表 */}
         {sel.dcuId && dcuY.has(sel.dcuId) && (
-          <path d={curve(xs[2] + colW, dcuY.get(sel.dcuId)!, xs[3] - 6, gridAnchorY)} fill="none" stroke={CC.hi} strokeWidth={2} className="cc-dash" />
+          <path d={edge(xs[2] + colW, dcuY.get(sel.dcuId)!, xs[3] - 6, gridAnchorY)} fill="none" stroke={CC.hi} strokeWidth={2} className="cc-dash" />
         )}
 
         {/* 欄位節點 */}
         {cities.map((c) => (
-          <Row key={c.key} x={xs[0]} y={cityY.get(c.name)!} w={colW} row={c} active={c.key === sel.city} dim={!!sel.city && c.key !== sel.city}
+          <Row key={c.key} x={xs[0]} y={cityY.get(c.name)!} w={colW} row={c} color={palette[c.health]} active={c.key === sel.city || c.key === hoverCity} dim={!!sel.city && c.key !== sel.city && c.key !== hoverCity}
             onClick={() => onPick({ city: c.key, office: null, district: null, dcuId: null, meterId: null })}
-            onHover={(e) => onHover({ x: e.clientX, y: e.clientY, title: c.name, color: HC[c.health], lines: c.count ? [c.sub, `DCU ${c.count} 台`, `DCU 連線率 ${c.rate.toFixed(1)}%`] : ['範圍內無 DCU'] })}
+            onHover={(e) => onHover({ x: e.clientX, y: e.clientY, title: c.name, color: palette[c.health], lines: c.count ? [c.sub, `DCU ${c.count} 台`, `DCU 連線率 ${c.rate.toFixed(1)}%`] : ['範圍內無 DCU'] })}
             onLeave={() => onHover(null)} />
         ))}
         {offices.map((o) => {
@@ -145,9 +150,9 @@ export function TopologyView({ sel, dcus, meters, onPick, onHover }: Props) {
         {sel.city ? (
           <>
             {dcuList.shown.map((r) => (
-              <Row key={r.key} x={xs[2]} y={dcuY.get(r.key)!} w={colW} row={r} active={r.key === sel.dcuId} dim={!!sel.dcuId && r.key !== sel.dcuId}
+              <Row key={r.key} x={xs[2]} y={dcuY.get(r.key)!} w={colW} row={r} color={palette[r.health]} active={r.key === sel.dcuId} dim={!!sel.dcuId && r.key !== sel.dcuId}
                 onClick={() => onPick({ dcuId: r.key === sel.dcuId ? null : r.key, meterId: null })}
-                onHover={(e) => onHover({ x: e.clientX, y: e.clientY, title: r.name, color: HC[r.health], lines: [r.sub, r.health === 'off' ? '斷線' : `電表連線率 ${r.rate.toFixed(1)}%`, `白名單電表 ${r.count} 具`] })}
+                onHover={(e) => onHover({ x: e.clientX, y: e.clientY, title: r.name, color: palette[r.health], lines: [r.sub, r.health === 'off' ? '斷線' : `電表連線率 ${r.rate.toFixed(1)}%`, `白名單電表 ${r.count} 具`] })}
                 onLeave={() => onHover(null)} />
             ))}
             {dcuList.more > 0 && <text x={xs[2] + 8} y={rowY(dcuN, dcuN - 1) + 4} fill={CC.sub} fontSize={11}>…另有 {dcuList.more} 台（依狀態由差到好排序）</text>}
@@ -159,10 +164,10 @@ export function TopologyView({ sel, dcus, meters, onPick, onHover }: Props) {
           const x = xs[3] + (i % grid.cols) * grid.cell, y = gridTop + Math.floor(i / grid.cols) * grid.cell
           const on = m.id === sel.meterId
           return (
-            <rect key={m.id} x={x} y={y} width={grid.cell - 3} height={grid.cell - 3} rx={2} fill={HC[hh]} opacity={on ? 1 : 0.8}
+            <rect key={m.id} x={x} y={y} width={grid.cell - 3} height={grid.cell - 3} rx={2} fill={palette[hh]} opacity={on ? 1 : 0.8}
               stroke={on ? CC.hi : 'none'} strokeWidth={2} style={{ cursor: 'pointer' }}
               onClick={() => onPick({ meterId: on ? null : m.id })}
-              onMouseMove={(e) => onHover({ x: e.clientX, y: e.clientY, title: m.id, color: HC[hh], lines: [m.disabled ? '停用' : m.online ? '連線' : '斷線', `最後連線 ${m.last.replace(/-/g, '/')}`, m.dcuId !== m.expectedDcuId ? `歸屬錯誤：實際收容 ${m.dcuId}` : `收容 DCU ${m.dcuId}`] })}
+              onMouseMove={(e) => onHover({ x: e.clientX, y: e.clientY, title: m.id, color: palette[hh], lines: [m.disabled ? '停用' : m.online ? '連線' : '斷線', `最後連線 ${m.last.replace(/-/g, '/')}`, m.dcuId !== m.expectedDcuId ? `歸屬錯誤：實際收容 ${m.dcuId}` : `收容 DCU ${m.dcuId}`] })}
               onMouseLeave={() => onHover(null)} />
           )
         }) : <text x={xs[3]} y={(top + bottom) / 2} fill={CC.sub} fontSize={13}>點選 DCU 展開收容電表</text>}
@@ -171,11 +176,10 @@ export function TopologyView({ sel, dcus, meters, onPick, onHover }: Props) {
   )
 }
 
-function Row({ x, y, w, row, active, dim, onClick, onHover, onLeave }: {
-  x: number; y: number; w: number; row: RankRow; active: boolean; dim: boolean
+function Row({ x, y, w, row, color: c, active, dim, onClick, onHover, onLeave }: {
+  x: number; y: number; w: number; row: RankRow; color: string; active: boolean; dim: boolean
   onClick: () => void; onHover: (e: React.MouseEvent) => void; onLeave: () => void
 }) {
-  const c = HC[row.health as Health]
   const barW = 32 // 進度條固定寬，避免壓到名稱
   return (
     <g transform={`translate(${x},${y})`} style={{ cursor: row.count ? 'pointer' : 'default' }} opacity={dim ? 0.45 : 1}

@@ -150,6 +150,38 @@ export function buildExplore(sel: Selection, page: number): GScene {
   return sel.city ? exploreCity(sel, page) : exploreTaiwan()
 }
 
+/** 展示版 2.0：保留焦點與直屬節點，讓資料球體與直線成為畫面主體。 */
+export function buildOrbScene(sel: Selection, page: number, alarm: boolean): GScene {
+  const multipleOffices = sel.city && !sel.office && !sel.district && !sel.dcuId && officesOfCity(sel.city).length > 1
+  const panorama = !sel.city || multipleOffices
+  const source = panorama ? buildPanorama(sel, alarm) : buildExplore(sel, page)
+  const center = source.nodes.find((node) => {
+    if (sel.dcuId) return node.id === `d:${sel.dcuId}`
+    if (sel.district) return node.kind === 'district' && node.r > 0.05 && node.label === sel.district && (!sel.office || node.pick?.office === sel.office)
+    return node.id === (sel.city ? `c:${sel.city}` : 'root')
+  }) ?? source.nodes[0]
+  const childIds = new Set(source.links.filter((link) => link.a === center.id).map((link) => link.b))
+  const children = source.nodes.filter((node) => childIds.has(node.id) && node.r > 0.05 && (!sel.office || center.kind !== 'city' || node.pick?.office === sel.office))
+  const orbit = Math.max(47, children.length * 3.8)
+  const origin: V3 = [0, 0, 0]
+  const nodes: GNode[] = [{ ...center, p: origin, r: 10.5, style: 'sun', vis: 1, label3d: 'lg', focus: false, alarm: false }]
+  const links: GLink[] = []
+
+  children.forEach((node, i) => {
+    const angle = (i / children.length) * Math.PI * 2 - Math.PI / 2
+    const p: V3 = [Math.cos(angle) * orbit, -4 - i % 3 * 3, Math.sin(angle) * orbit]
+    const problem = alarm && isProblem(node.health)
+    const focused = node.focus || node.id === `m:${sel.meterId}`
+    // 相鄰節點的指標維持相對大小，同時讓電表也有可辨識的球面。
+    const radius = Math.max(2.7, Math.min(7.4, 2.2 + node.r * 0.73))
+    nodes.push({ ...node, p, r: focused ? radius * 1.25 : radius, style: 'globe', vis: alarm && !problem && !focused ? 0.54 : 1,
+      label3d: node.kind === 'meter' || node.kind === 'dcu' ? 'sm' : 'md', alarm: problem, focus: focused })
+    links.push({ a: center.id, b: node.id, curve: false, vis: problem ? 0.86 : alarm ? 0.44 : 0.72, hot: focused })
+  })
+
+  return { nodes, links, rings: [], focus: origin, dist: orbit * 3.3, pager: source.pager }
+}
+
 /** 未選縣市：全台為恆星、縣市在兩圈軌道上，各自垂下最差的行政區 */
 function exploreTaiwan(): GScene {
   const nodes: GNode[] = [], links: GLink[] = []

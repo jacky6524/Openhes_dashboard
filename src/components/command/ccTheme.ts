@@ -1,5 +1,9 @@
-/** 戰情室（深色大屏）配色 —— 只用在戰情室頁，與全站淺色 token 分開 */
+/** 戰情室專用配色 */
 import type { Health } from '@/data/commandCenter'
+
+export const RADIAL_COLORS: Record<Health, string> = {
+  normal: '#267457', warn: '#8b5e19', alert: '#b33a29', off: '#8f2341', none: '#647170',
+}
 
 export const HC: Record<Health, string> = {
   normal: '#4f7dff', // 藍：正常（參考稿的星系藍）
@@ -8,13 +12,16 @@ export const HC: Record<Health, string> = {
   off: '#ff3b4e', // 紅：斷線
   none: '#475569', // 灰：無資料／停用
 }
+export const SHOWCASE_COLORS: Record<Health, string> = {
+  normal: '#4e629c', warn: '#906017', alert: '#b13f62', off: '#91282f', none: '#6d7486',
+}
+export const PRIORITY_COLORS: Record<Health, string> = {
+  off: '#9c202b', alert: '#ba383f', warn: '#92601f', normal: '#28715b', none: '#68717d',
+}
 export const HEALTH_LABEL: Record<Health, string> = {
   normal: '正常', warn: '注意', alert: '異常', off: '斷線', none: '無資料',
 }
-/**
- * 版面配色走 CSS 變數：展示版（深色）與操作版（淺色）共用同一組面板，
- * 根元素掛 data-cc="dark" | "light" 切換。three.js 需要實色的地方另用 HC。
- */
+/** 各版本用 data-cc 切換共用元件的 CSS 變數。 */
 export const CC = {
   bg: 'var(--cc-bg)',
   page: 'var(--cc-page)',
@@ -54,6 +61,36 @@ export const CC_STYLE = `
   --cc-fill: #f8fafc; --cc-fill-on: #e0ecff; --cc-chip: #f1f5f9; --cc-tip: #ffffff;
   --cc-track: #e2e8f0; --cc-glow: none; --cc-panel-shadow: 0 1px 2px rgba(15,23,42,.05);
   --cc-head-bg: #ffffff;
+}
+[data-cc="showcase"] {
+  --cc-bg: #ffffff; --cc-page: #faf9fc;
+  --cc-panel: #ffffff; --cc-line: #e9e4ee; --cc-line-mid: #d8d0e0; --cc-line-strong: #b7a0c8;
+  --cc-text: #29253a; --cc-sub: #645b72; --cc-accent: #754f88; --cc-hi: #623d78;
+  --cc-fill: #faf8fc; --cc-fill-on: #f0e7f6; --cc-chip: #f5f0f8; --cc-tip: #ffffff;
+  --cc-track: #eee9f1; --cc-glow: none; --cc-panel-shadow: 0 1px 2px rgba(52,33,66,.04);
+  --cc-head-bg: #ffffff;
+}
+[data-cc="showcase"] .cc-show-left { width: clamp(210px, 17vw, 264px); }
+[data-cc="showcase"] .cc-show-right { width: clamp(220px, 18vw, 284px); }
+[data-cc="showcase"] .cc-showcase-views { max-width: 100%; flex-wrap: wrap; }
+@media (max-width: 1400px) {
+  [data-cc="showcase"] .cc-toolbar-time { display: none; }
+}
+@media (max-width: 1130px) {
+  [data-cc="showcase"] .cc-toolbar { height: auto; min-height: 56px; flex-wrap: wrap; gap: 6px 10px; padding: 7px 12px; }
+}
+@media (min-width: 1001px) and (max-width: 1220px) {
+  [data-cc] .cc-toolbar { gap: 8px; padding-inline: 12px; }
+  [data-cc] .cc-toolbar-time { display: none; }
+}
+@media (max-width: 800px) {
+  [data-cc="showcase"] .cc-show-body { flex-direction: column; overflow-y: auto; }
+  [data-cc="showcase"] .cc-show-stage { order: -1; flex: none; min-height: 540px; height: 72vh; }
+  [data-cc="showcase"] .cc-show-left, [data-cc="showcase"] .cc-show-right { width: 100%; margin: 0; padding: 0; }
+  [data-cc="showcase"] .cc-show-right { height: 540px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-cc="showcase"] .cc-blink, [data-cc="showcase"] .cc-dash { animation: none; }
 }
 @keyframes cc-pulse { 0% { transform: scale(.6); opacity: .9 } 100% { transform: scale(2.4); opacity: 0 } }
 @keyframes cc-flow { from { background-position: 0 0 } to { background-position: 0 -48px } }

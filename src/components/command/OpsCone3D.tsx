@@ -7,22 +7,24 @@
  *   - 節點內紅點＝斷線／異常；藍色迴轉箭頭＝歸屬異動（電表掛到非白名單 DCU）
  *   - 上游層數／下游層數／分級顯示由左側篩選面板控制（ConeOpt）
  *
- * 操作：拖曳旋轉、右鍵或按住空白鍵拖曳平移、滾輪縮放；點節點展開，再點一次收合；雙擊把鏡頭對準節點。
- * 電表層（焦點是電表）：鎖住拖曳，鏡頭固定對準焦點電表，用底部轉盤／←→ 轉動那一圈換電表。
+ * 操作：左鍵拖曳平移、Shift＋左鍵拖曳旋轉、滾輪縮放；點節點展開，再點一次收合。
+ * 電表層（焦點是電表）：保留平移和縮放，用底部轉盤或方向鍵換電表。
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
-import { ChevronLeft, ChevronRight, Crosshair, HelpCircle, X } from 'lucide-react'
-import { DCUS, cityStats, dcuById, metersExpectedAll, metersExpectedOf, metersOfDcu, type Dcu, type Meter } from '@/data/dcuFleet'
+import { ChevronDown, ChevronLeft, ChevronRight, CircleDot, Crosshair, Orbit, X } from 'lucide-react'
+import { DCUS, cityStats, dcuById, meterById, metersExpectedAll, metersExpectedOf, metersOfDcu, type Dcu, type Meter } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { dcuHealth, meterHealth, officeLabel, officesOfCity, type Health, type Selection } from '@/data/commandCenter'
-import { CC } from './ccTheme'
-import { SearchBox } from './Galaxy3D'
+import { CC, RADIAL_COLORS } from './ccTheme'
+import { OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
+import { SlidingMenu } from './SlidingMenu'
+import { createOutwardLabelLayout } from './outwardLabels'
 import { TIER, TIER_LABEL } from './OpsTree'
 import type { HoverInfo } from './types'
 
@@ -34,26 +36,83 @@ export interface ConeOpt {
   down: number
   /** 依連線分級顯示／隱藏（目前路徑上的節點一律顯示） */
   tiers: Record<Health, boolean>
+  issueOnly: boolean
+  issues: Record<IssueKind, boolean>
 }
-export const DEFAULT_CONE: ConeOpt = { up: 2, down: 2, tiers: { normal: true, warn: true, alert: true, off: true, none: true } }
+type IssueKind = 'offline' | 'inbound'
+export const DEFAULT_CONE: ConeOpt = {
+  up: 2, down: 2, tiers: { normal: true, warn: true, alert: true, off: true, none: true },
+  issueOnly: false, issues: { offline: true, inbound: true },
+}
 
 interface Props {
   sel: Selection
   opt: ConeOpt
+  onChange: (opt: ConeOpt) => void
   onPick: (patch: Partial<Selection>) => void
   onHover: (h: HoverInfo | null) => void
-  /** 右側台灣小地圖滑過的縣市：對應節點亮起 */
+  /** 台灣小地圖滑過的縣市：對應節點亮起 */
   hoverCity?: string | null
-  /** explore＝斜上方看倒掛圓錐；top＝正上方俯視，層層圓圈變成同心星爆 */
-  view?: ConeView
+  workspace: OpsWorkspaceTools
 }
-export type ConeView = 'explore' | 'top'
+type ConeView = 'explore' | 'top'
 
-const BG = '#eef1f6'
+const BG = '#f7f8f4'
 const PATH_BLUE = '#2563eb'
 const ALARM_RED = '#ef4444'
 /** 跨台連線（歸屬錯誤）的紫色 */
 const CROSS = '#7c3aed'
+interface IssueCounts { offlineDcus: number; offlineMeters: number; inbound: number }
+const EMPTY_ISSUES: IssueCounts = { offlineDcus: 0, offlineMeters: 0, inbound: 0 }
+
+function meterIssues(m: Meter | undefined, dcuId: string | null | undefined): IssueCounts {
+  if (!m || m.disabled) return EMPTY_ISSUES
+  return { offlineDcus: 0, offlineMeters: m.online ? 0 : 1, inbound: m.dcuId === dcuId && m.expectedDcuId !== dcuId ? 1 : 0 }
+}
+
+function matchingIssues(counts: IssueCounts, opt: ConeOpt): IssueCounts {
+  return {
+    offlineDcus: opt.issues.offline ? counts.offlineDcus : 0,
+    offlineMeters: opt.issues.offline ? counts.offlineMeters : 0,
+    inbound: opt.issues.inbound ? counts.inbound : 0,
+  }
+}
+const hasIssues = (counts: IssueCounts) => counts.offlineDcus + counts.offlineMeters + counts.inbound > 0
+
+export function coneIssueSelection(sel: Selection, opt: ConeOpt): Selection {
+  if (!opt.issueOnly || !sel.meterId || hasIssues(matchingIssues(meterIssues(meterById.get(sel.meterId), sel.dcuId), opt))) return sel
+  return { ...sel, meterId: null }
+}
+
+function indexIssues(city: string | null, district: string | null) {
+  const index = new Map<string, IssueCounts>()
+  for (const dcu of DCUS) {
+    const counts: IssueCounts = {
+      offlineDcus: dcuHealth(dcu) === 'off' ? 1 : 0,
+      offlineMeters: metersExpectedAll(dcu.id).filter((m) => !m.disabled && !m.online).length,
+      inbound: metersOfDcu(dcu.id).filter((m) => !m.disabled && m.expectedDcuId !== dcu.id).length,
+    }
+    index.set(dcu.id, counts)
+    if (district && dcu.city === city && dcu.district !== district) continue
+    for (const key of ['root', dcu.city, `${dcu.city}|${dcu.officeCode}`]) {
+      const total = index.get(key) ?? { ...EMPTY_ISSUES }
+      total.offlineDcus += counts.offlineDcus
+      total.offlineMeters += counts.offlineMeters
+      total.inbound += counts.inbound
+      index.set(key, total)
+    }
+  }
+  return index
+}
+
+function issueLabels(counts: IssueCounts, kind: Kind): string[] {
+  const labels: string[] = []
+  if (counts.offlineDcus) labels.push(`DCU 斷線 ${counts.offlineDcus.toLocaleString()}`)
+  if (counts.offlineMeters) labels.push(kind === 'meter' ? '斷線' : `電表斷線 ${counts.offlineMeters.toLocaleString()}`)
+  if (counts.inbound) labels.push(kind === 'meter' ? '它台連入' : `它台連入 ${counts.inbound.toLocaleString()}`)
+  return labels
+}
+const issueColor = (counts: IssueCounts) => counts.offlineDcus || counts.offlineMeters ? RADIAL_COLORS.off : counts.inbound ? CROSS : STROKE
 
 /* =====================================================================
  * 資料：樹節點
@@ -142,14 +201,14 @@ export function crossOf(dcuId: string): CrossPeer[] {
 }
 
 /** 目前選取沿線的節點：全台 → 縣市 → 區處（縣市只有一個區處時自動帶入）→ DCU → 電表 */
-export function pathOf(sel: Selection): TN[] {
+export function pathOf(sel: Selection, autoOffice = true): TN[] {
   const path = [rootNode()]
   const step = (find: (k: TN[]) => TN | undefined) => {
     const kids = childrenOf(path[path.length - 1], sel)
     const c = find(kids); if (c) path.push(c); return !!c
   }
   if (!sel.city || !step((k) => k.find((c) => c.key === sel.city))) return path
-  if (!step((k) => k.find((o) => o.key.endsWith('|' + sel.office)) ?? (k.length === 1 ? k[0] : undefined))) return path
+  if (!step((k) => k.find((o) => o.key.endsWith('|' + sel.office)) ?? (k.length === 1 && (autoOffice || sel.dcuId) ? k[0] : undefined))) return path
   if (!sel.dcuId || !step((k) => k.find((d) => d.key === sel.dcuId))) return path
   if (sel.meterId) step((k) => k.find((m) => m.key === sel.meterId))
   return path
@@ -164,8 +223,16 @@ const NR: Record<Kind, number> = { root: 2.4, city: 1.7, office: 1.6, dcu: 1.2, 
 const GAP: Record<Kind, number> = { root: 0, city: 13, office: 16, dcu: 8.5, meter: 7 }
 const PAGE = 36
 const GHOST_MAX = 10
-const ringR = (n: number, kind: Kind) => (n <= 1 ? 0 : Math.max(10, (n * GAP[kind]) / (2 * Math.PI)))
+const TURN = Math.PI * 2
+const ringR = (n: number, kind: Kind) => Math.max(n === 1 ? 14 : 10, (n * GAP[kind]) / (2 * Math.PI))
 const W_BUCKETS = [1.2, 2, 3, 4.5]
+const branchAngle = (index: number, count: number, heading: number, turntableIndex: number | null) => {
+  if (turntableIndex !== null) return ((index - turntableIndex) / count) * TURN
+  if (count === 1) return heading + Math.PI * 0.14
+  // 下游沿父節點的外側張開，朝上游留一個開口。
+  const sweep = Math.min(TURN * 0.73, (count - 1) * Math.PI * 0.72)
+  return heading + (index / (count - 1) - 0.5) * sweep
+}
 
 interface PN {
   n: TN; p: THREE.Vector3; r: number; ghost: boolean; path: boolean; focus: boolean; label: boolean; peer?: boolean
@@ -173,6 +240,7 @@ interface PN {
   par?: string; end?: THREE.Vector3
   /** 掛在哪一圈上（圓心＝父節點最終位置）：同圈換選取時沿圓弧轉過去，像轉盤 */
   ring?: { c: THREE.Vector3; R: number }
+  issues?: IssueCounts
 }
 /** 跨台連線：actual＝電表實際連到的 DCU（紫實線）；owner＝白名單應屬的 DCU（紫虛線） */
 interface PX { a: THREE.Vector3; b: THREE.Vector3; kind: 'actual' | 'owner' }
@@ -180,34 +248,46 @@ interface PL { a: THREE.Vector3; b: THREE.Vector3; color: string; w: number; gho
 export interface ConePager { level: number; title: string; page: number; pages: number; total: number; parent: string }
 /** 電表轉盤：焦點是電表時，同一圈（同一頁）的電表依圈上順序排列，si＝目前焦點 */
 export interface ConeDial { items: TN[]; si: number; dcu: TN }
-interface Layout { nodes: PN[]; links: PL[]; cross: PX[]; mainR: number; target: THREE.Vector3; dist: number; pagers: ConePager[]; path: TN[]; dial: ConeDial | null }
+interface Layout {
+  nodes: PN[]; links: PL[]; cross: PX[]; target: THREE.Vector3; dist: number
+  topTarget: THREE.Vector3; topRadius: number; ringCenter: THREE.Vector3; ringRadius: number
+  pagers: ConePager[]; path: TN[]; dial: ConeDial | null
+}
 
 type Pages = Record<number, { parent: string; page: number }>
 
-function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages): Layout {
-  const path = pathOf(sel)
+function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<string, IssueCounts> | null): Layout {
+  const path = pathOf(sel, false)
   const k = path.length - 1
-  // 焦點是電表時至少留一層上游，轉盤那一圈才看得到
-  const top = Math.max(0, k - (path[k].kind === 'meter' ? Math.max(1, opt.up) : opt.up))
-  const shown = (t: TN, onPath: boolean) => onPath || opt.tiers[t.health]
+  // 問題圖以目前範圍為主；選到電表才保留 DCU 當圈心。
+  const up = opt.issueOnly ? (path[k].kind === 'meter' ? 1 : 0) : opt.up
+  const top = Math.max(0, k - up)
+  const issuesOf = (t: TN) => matchingIssues(t.kind === 'meter'
+    ? meterIssues(meterById.get(t.key), t.pick.dcuId)
+    : issueIndex?.get(t.key) ?? EMPTY_ISSUES, opt)
+  const shown = (t: TN, onPath: boolean) => onPath || (opt.issueOnly ? hasIssues(issuesOf(t)) : opt.tiers[t.health])
+  const linkColor = (t: TN) => opt.issueOnly ? issueColor(issuesOf(t)) : RADIAL_COLORS[t.health]
   const nodes: PN[] = [], links: PL[] = [], pagers: ConePager[] = [], cross: PX[] = []
   const dcuPos = new Map<string, THREE.Vector3>()
   const pos: THREE.Vector3[] = [new THREE.Vector3(0, 0, 0)]
   const posRing: (PN['ring'] | undefined)[] = [undefined]
+  const pathRadii = [NR.root]
+  const footprint: THREE.Vector3[] = []
   let dial: ConeDial | null = null
   const lineW = (m: number, max: number, kind: Kind) => {
     if (kind === 'meter') return W_BUCKETS[0]
-    const w = 1 + 3.6 * Math.sqrt(m / Math.max(max, 1))
+    const w = 0.8 + 2.6 * Math.sqrt(m / Math.max(max, 1))
     return W_BUCKETS.reduce((a, b) => (Math.abs(b - w) < Math.abs(a - w) ? b : a))
   }
   let mainR = 0
 
   for (let i = 0; i <= k; i++) {
     const parent = path[i], pp = pos[i]
-    if (i >= top) nodes.push({ n: parent, p: pp, r: NR[parent.kind], ghost: false, path: true, focus: i === k, label: true, par: path[i - 1]?.key, ring: posRing[i] })
+    if (i >= top) nodes.push({ n: parent, p: pp, r: i === k ? Math.max(pathRadii[i], NR[parent.kind]) * (i > 0 && parent.kind !== 'meter' ? 1.23 : 1) : pathRadii[i], ghost: false, path: true, focus: i === k, label: true, par: path[i - 1]?.key, ring: posRing[i] })
     if (i >= top && parent.kind === 'dcu') dcuPos.set(parent.key, pp)
     const next = path[i + 1]
-    const all = childrenOf(parent, sel).filter((c) => shown(c, c.key === next?.key))
+    const onlyPath = opt.issueOnly && next && next.kind !== 'meter'
+    const all = childrenOf(parent, sel).filter((c) => onlyPath ? c.key === next.key : shown(c, c.key === next?.key))
     if (!all.length) break
     // 分頁：手動翻過就用手動頁，否則翻到選中的那頁
     const pagesN = Math.ceil(all.length / PAGE)
@@ -220,25 +300,37 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages): Layout {
     if (pagesN > 1) pagers.push({ level: i, title: `${parent.label} 的${KIND_LABEL[kids[0].kind]}`, page, pages: pagesN, total: all.length, parent: parent.key })
 
     const kind = kids[0].kind
-    const R = ringR(kids.length, kind)
-    // 有選中的子節點→轉到正前方；沒有→整圈對稱展開（2 個時左右排開，不會前後重疊）
+    const R = Math.max(opt.issueOnly && kind === 'meter' ? 18 : 0, ringR(kids.length, kind))
     const si = next ? Math.max(0, kids.findIndex((c) => c.key === next.key)) : (kids.length - 1) / 2
+    const upstream = pos[i - 1]
+    const heading = upstream ? Math.atan2(pp.x - upstream.x, pp.z - upstream.z) : 0
+    // 全台與電表是完整一圈；只有電表會隨選取轉到正前方。
+    const turntableIndex = kind === 'meter' ? si : i === 0 ? (kids.length - 1) / 2 : null
     const maxM = Math.max(...kids.map((c) => c.meters))
+    const nodeRadius = (c: TN) => kind === 'meter' ? NR.meter : NR[kind] * (0.7 + 0.65 * Math.sqrt(c.meters / Math.max(maxM, 1)))
     const isMain = i === k
     if (isMain) mainR = R
     const ringPos = kids.map((_, j) => {
-      const a = ((j - si) / kids.length) * Math.PI * 2
+      const a = branchAngle(j, kids.length, heading, turntableIndex)
       return new THREE.Vector3(pp.x + Math.sin(a) * R, pp.y - LEVEL_H, pp.z + Math.cos(a) * R)
     })
+    if (isMain) footprint.push(...ringPos)
     const ring = R > 1 ? { c: pp.clone(), R } : undefined
-    if (next) { pos.push(ringPos[si]); posRing.push(ring) }
-    if (next?.kind === 'meter') dial = { items: kids, si, dcu: parent }
+    if (next) { pos.push(ringPos[si]); posRing.push(ring); pathRadii.push(nodeRadius(next)) }
+    if (next?.kind === 'meter') {
+      const items = opt.issueOnly ? kids.map((node): TN => {
+        const issues = issuesOf(node)
+        return { ...node, sub: issueLabels(issues, 'meter').join('・'), health: issues.offlineMeters ? 'off' : 'warn', cross: undefined }
+      }) : kids
+      dial = { items, si, dcu: parent }
+    }
     if (i < top) continue
 
     kids.forEach((c, j) => {
       const onPath = c.key === next?.key
-      if (!onPath) nodes.push({ n: c, p: ringPos[j], r: NR[c.kind], ghost: false, path: false, focus: false, label: true, par: parent.key, ring })
-      links.push({ a: pp, b: ringPos[j], color: TIER[c.health], w: lineW(c.meters, maxM, c.kind), ghost: false, path: onPath, alarm: c.health === 'off' || c.health === 'alert' })
+      if (!onPath) nodes.push({ n: c, p: ringPos[j], r: nodeRadius(c), ghost: false, path: false, focus: false, label: true, par: parent.key, ring })
+      links.push({ a: pp, b: ringPos[j], color: linkColor(c), w: lineW(c.meters, maxM, c.kind), ghost: false, path: onPath,
+        alarm: opt.issueOnly ? c.kind === 'meter' && issuesOf(c).offlineMeters > 0 : c.health === 'off' || c.health === 'alert' })
       if (c.kind === 'dcu') dcuPos.set(c.key, ringPos[j])
     })
 
@@ -246,7 +338,7 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages): Layout {
     if (kind === 'meter') {
       let side = 0
       kids.forEach((c, j) => {
-        if (!c.cross) return
+        if (!c.cross || (opt.issueOnly && (!opt.issues.inbound || c.cross.dir !== 'in'))) return
         let b = dcuPos.get(c.cross.peer)
         if (!b) {
           const d = dcuById.get(c.cross.peer); if (!d) return
@@ -259,33 +351,53 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages): Layout {
       })
     }
 
-    // 下游第二層：在每個子節點底下淡淡掛一圈（最多 GHOST_MAX 個）
-    if (isMain && opt.down >= 2 && kind !== 'meter') {
+    // 單一區處仍是一個節點，DCU 預覽沿區處的外側分散。
+    const singleBranch = kids.length === 1
+    if (isMain && (!opt.issueOnly || singleBranch) && opt.down >= 2 && kind !== 'meter') {
       const spacing = kids.length > 1 ? (2 * Math.PI * R) / kids.length : 30
       kids.forEach((c, j) => {
         const g = childrenOf(c, sel).filter((x) => shown(x, false)).slice(0, c.kind === 'dcu' ? 6 : GHOST_MAX)
         if (!g.length) return
-        const gr = Math.min(ringR(g.length, g[0].kind) * 0.6, spacing * 0.42)
+        const gr = singleBranch ? Math.min(20, Math.max(9, g.length * 2.1))
+          : Math.min(Math.max(4, ringR(g.length, g[0].kind) * 0.6), spacing * 0.42)
         const gm = Math.max(...g.map((x) => x.meters))
         const cp = ringPos[j]
         const a0 = Math.atan2(cp.x - pp.x, cp.z - pp.z)
         g.forEach((x, q) => {
-          const a = a0 + (q / g.length) * Math.PI * 2
+          const a = singleBranch ? branchAngle(q, g.length, a0, null)
+            : a0 + (g.length === 1 ? 0 : (q / (g.length - 1) - 0.5) * 1.8)
           const p = new THREE.Vector3(cp.x + Math.sin(a) * gr, cp.y - LEVEL_H * 0.8, cp.z + Math.cos(a) * gr)
-          nodes.push({ n: x, p, r: NR[x.kind] * 0.85, ghost: true, path: false, focus: false, label: false, par: c.key })
-          links.push({ a: cp, b: p, color: TIER[x.health], w: lineW(x.meters, gm, x.kind), ghost: true, path: false, alarm: false })
+          nodes.push({ n: x, p, r: NR[x.kind] * (singleBranch ? 0.96 : 0.85), ghost: true,
+            path: false, focus: false, label: singleBranch, par: c.key })
+          if (singleBranch) footprint.push(p)
+          links.push({ a: cp, b: p, color: linkColor(x), w: lineW(x.meters, gm, x.kind), ghost: true, path: false, alarm: false })
         })
       })
     }
   }
 
-  const fp = pos[Math.min(k, pos.length - 1)]
-  const hasKids = links.some((l) => l.a === fp && !l.ghost)
-  const target = hasKids ? fp.clone().add(new THREE.Vector3(0, -LEVEL_H * (opt.down >= 2 ? 0.85 : 0.55), 0)) : fp.clone()
+  const fp = pos[k]
+  const hasKids = footprint.length > 0
+  const ringCenter = dial ? pos[k - 1].clone() : fp.clone()
+  const topTarget = ringCenter.clone()
+  if (hasKids && k > 0) {
+    const frame = new THREE.Box3().setFromPoints([fp, ...footprint])
+    topTarget.x = (frame.min.x + frame.max.x) / 2
+    topTarget.z = (frame.min.z + frame.max.z) / 2
+  }
+  const target = hasKids ? topTarget.clone().add(new THREE.Vector3(0, -LEVEL_H * (opt.down >= 2 ? 0.85 : 0.55), 0)) : fp.clone()
   // 電表焦點：鏡頭拉近，兩側鄰居電表也在畫面裡
   const dist = hasKids ? Math.min(380, Math.max(120, mainR * 2.7 + 80)) : dial ? 86 : 100
-  for (const n of nodes) n.end = n.p.clone()
-  return { nodes, links, cross, mainR, target, dist, pagers, path, dial }
+  const ringRadius = dial ? posRing[k]?.R ?? 0 : mainR
+  const extent = k > 0 && hasKids
+    ? Math.max(...[fp, ...footprint].map((p) => Math.hypot(p.x - topTarget.x, p.z - topTarget.z)))
+    : ringRadius
+  const topRadius = extent + (hasKids && opt.down >= 2 && !opt.issueOnly ? 14 : 10)
+  for (const n of nodes) {
+    n.end = n.p.clone()
+    if (opt.issueOnly) n.issues = n.peer ? EMPTY_ISSUES : issuesOf(n.n)
+  }
+  return { nodes, links, cross, target, dist, topTarget, topRadius, ringCenter, ringRadius, pagers, path, dial }
 }
 
 /* =====================================================================
@@ -320,12 +432,14 @@ export function discTex(fill: string, stroke: string, mark: '' | 'alarm' | 'out'
   return t
 }
 /** 節點灰階＝類型（參考稿以灰階分服務類型） */
-const KIND_FILL: Record<Kind, string> = { root: '#374151', city: '#4b5563', office: '#6b7280', dcu: '#a3acb9', meter: '#e2e7ee' }
-const STROKE = '#1f2937'
+const STROKE = '#98a9a0'
 const mixBg = (c: string, k: number) => '#' + new THREE.Color(c).lerp(new THREE.Color(BG), k).getHexString()
 
 interface Built {
-  group: THREE.Group; anim: ((t: number) => void)[]; pickables: PN[]; mats: LineMaterial[]; labels: CSS2DObject[]
+  group: THREE.Group; anim: ((t: number) => void)[]; pickables: PN[]; mats: LineMaterial[]
+  contextPoints: Set<THREE.Vector3>
+  labels: { object: CSS2DObject; radius: number; context: boolean; origin?: THREE.Vector3 }[]
+  styleView: (view: ConeView) => void
   /** 收放動畫：回傳 false 表示播完 */
   step: (now: number) => boolean
 }
@@ -335,9 +449,10 @@ const easeOut = (k: number) => 1 - Math.pow(1 - k, 3)
 
 function nodeTexOf(p: PN) {
   const n = p.n
-  const mark = n.health === 'none' ? 'none' : n.cross ? n.cross.dir : n.health === 'off' || n.health === 'alert' ? 'alarm' : ''
-  let fill = KIND_FILL[n.kind], stroke = STROKE
-  if (n.health === 'none') { fill = '#f8fafc'; stroke = '#94a3b8' }
+  const mark = p.issues
+    ? p.issues.offlineMeters && n.kind === 'meter' ? 'alarm' : p.issues.inbound && n.kind === 'meter' ? 'in' : ''
+    : n.health === 'none' ? 'none' : n.cross ? n.cross.dir : n.health === 'off' || n.health === 'alert' ? 'alarm' : ''
+  let fill = '#ffffff', stroke = p.issues ? issueColor(p.issues) : RADIAL_COLORS[n.health]
   if (p.focus) { fill = PATH_BLUE; stroke = '#1e3a8a' }
   if (p.ghost) { fill = mixBg(fill, 0.5); stroke = mixBg(stroke, 0.55) }
   return discTex(fill, stroke, mark as Parameters<typeof discTex>[2])
@@ -365,9 +480,28 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
   const group = new THREE.Group()
   const anim: Built['anim'] = []
   const mats: LineMaterial[] = []
-  const labels: CSS2DObject[] = []
+  const labels: Built['labels'] = []
+  const contextMats: { material: THREE.Material; opacity: number }[] = []
+  const anchor = L.dial?.dcu.key ?? L.path[L.path.length - 1].key
+  const branch = new Set([anchor, ...L.nodes.filter((p) => p.par === anchor).map((p) => p.n.key)])
+  const contextPoints = new Set(L.nodes.filter((p) => !branch.has(p.n.key) && (!p.par || !branch.has(p.par))).map((p) => p.p))
+  const addContext = (material: THREE.Material) => contextMats.push({ material, opacity: material.opacity })
   const lineMat = (p: ConstructorParameters<typeof LineMaterial>[0]) => {
     const m = new LineMaterial(p); m.fog = true; m.resolution.copy(res); mats.push(m); return m
+  }
+  const guideMat = new THREE.LineBasicMaterial({ color: '#adbeb4', transparent: true, opacity: 0.18, depthWrite: false })
+  if (L.ringRadius > 0) {
+    for (const fraction of [0.38, 0.69, 1]) {
+      const guide = new THREE.LineLoop(circleGeo(1), guideMat)
+      guide.position.copy(L.ringCenter)
+      guide.position.y -= LEVEL_H + 0.5
+      guide.scale.setScalar(L.ringRadius * fraction)
+      group.add(guide)
+    }
+  }
+  const styleView = (view: ConeView) => {
+    guideMat.opacity = view === 'top' ? 0.5 : 0.18
+    for (const { material, opacity } of contextMats) material.opacity = opacity * (view === 'top' ? 0.22 : 1)
   }
   const byKey = new Map(L.nodes.map((p) => [p.n.key, p]))
   const startMemo = new Map<string, THREE.Vector3>()
@@ -394,36 +528,41 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
   })
 
   // 連線：依（線寬, 是否淡層）分組
-  const groups = new Map<string, { links: PL[]; w: number; ghost: boolean; col: number[] }>()
-  const pathLinks: PL[] = []
+  const groups = new Map<string, { links: PL[]; w: number; ghost: boolean; context: boolean; col: number[] }>()
+  const pathLinks: [PL[], PL[]] = [[], []]
   const tmp = new THREE.Color(), bgC = new THREE.Color(BG)
   const dots: { s: THREE.Sprite; l: PL }[] = []
   for (const l of L.links) {
-    const key = l.w + '|' + l.ghost
-    let g = groups.get(key); if (!g) groups.set(key, (g = { links: [], w: l.w, ghost: l.ghost, col: [] }))
+    const context = contextPoints.has(l.a)
+    const key = l.w + '|' + l.ghost + '|' + context
+    let g = groups.get(key); if (!g) groups.set(key, (g = { links: [], w: l.w, ghost: l.ghost, context, col: [] }))
     g.links.push(l)
-    tmp.set(l.color); if (l.ghost) tmp.lerp(bgC, 0.45)
+    tmp.set(l.color); if (l.ghost) tmp.lerp(bgC, 0.35)
     g.col.push(tmp.r, tmp.g, tmp.b, tmp.r, tmp.g, tmp.b)
-    if (l.path) pathLinks.push(l)
+    if (l.path) pathLinks[context ? 1 : 0].push(l)
     if (l.alarm) {
-      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: discTex(ALARM_RED, '#ffffff', ''), alphaTest: 0.5, fog: true }))
-      s.scale.setScalar(1.25); s.renderOrder = 2; group.add(s); dots.push({ s, l })
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: discTex(ALARM_RED, '#ffffff', ''), alphaTest: 0.02, fog: true, transparent: true, depthWrite: false }))
+      if (context) addContext(s.material)
+      s.scale.setScalar(0.95); s.renderOrder = 2; group.add(s); dots.push({ s, l })
     }
   }
   const segsOf = (ls: { a: THREE.Vector3; b: THREE.Vector3 }[]) => () => { const o: number[] = []; for (const l of ls) o.push(l.a.x, l.a.y, l.a.z, l.b.x, l.b.y, l.b.z); return o }
   const updaters: ((final: boolean) => void)[] = []
   for (const g of groups.values()) {
-    const m = lineMat({ vertexColors: true, linewidth: g.w, transparent: g.ghost, opacity: g.ghost ? 0.55 : 0.9, depthWrite: !g.ghost })
+    const m = lineMat({ vertexColors: true, linewidth: g.w, transparent: true, opacity: g.ghost ? 0.52 : 0.62, depthWrite: false })
+    if (g.context) addContext(m)
     const { ls, update } = liveLines(segsOf(g.links), m, false)
     ls.geometry.setColors(g.col)
     group.add(ls); updaters.push(update)
   }
-  if (pathLinks.length) {
-    const m = lineMat({ color: PATH_BLUE, linewidth: 2.4, dashed: true, dashSize: 1.6, gapSize: 1.3 })
-    const { ls, update } = liveLines(segsOf(pathLinks), m, true)
+  pathLinks.forEach((links, index) => {
+    if (!links.length) return
+    const m = lineMat({ color: PATH_BLUE, linewidth: 2.2, dashed: true, dashSize: 1.6, gapSize: 1.3, transparent: true, depthWrite: false })
+    if (index === 1) addContext(m)
+    const { ls, update } = liveLines(segsOf(links), m, true)
     ls.renderOrder = 1; group.add(ls); updaters.push(update)
     anim.push((t) => { m.dashOffset = -t * 5 })
-  }
+  })
   // 跨台連線：實際連入＝紫實線，白名單應屬＝紫虛線
   for (const kind of ['actual', 'owner'] as const) {
     const xs = L.cross.filter((x) => x.kind === kind)
@@ -437,14 +576,19 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
   const follow: { p: PN; s: THREE.Sprite; extras: THREE.Object3D[]; label?: CSS2DObject; born: boolean; from: THREE.Vector3; arc?: { a0: number; da: number } }[] = []
   for (const { p, from, born, arc } of anims) {
     const n = p.n
-    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: nodeTexOf(p), alphaTest: 0.5, fog: true }))
+    const context = contextPoints.has(p.p)
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: nodeTexOf(p), alphaTest: 0.02, fog: true, transparent: true, depthWrite: false }))
+    s.renderOrder = !context || p.path ? 3 : 0
+    if (context) addContext(s.material)
     s.scale.setScalar((p.r * 2) / 0.84)
     group.add(s)
     const extras: THREE.Object3D[] = []
     // 跨台的對方 DCU：紫色水平環；路徑上的節點：藍色水平環（參考稿的綠色橢圓環）
     if (p.peer) extras.push(horizRing(p.r * 1.75, lineMat({ color: CROSS, linewidth: 1.8 })))
     if (p.path) {
-      extras.push(horizRing(p.r * 1.75, lineMat({ color: p.focus ? PATH_BLUE : '#60a5fa', linewidth: p.focus ? 2.4 : 1.6 })))
+      const m = lineMat({ color: p.focus ? PATH_BLUE : '#60a5fa', linewidth: p.focus ? 2.2 : 1.4, transparent: context, depthWrite: !context })
+      if (context) addContext(m)
+      extras.push(horizRing(p.r * 1.65, m))
       if (p.focus) {
         const pm = new THREE.LineBasicMaterial({ color: PATH_BLUE, transparent: true, depthWrite: false, fog: true })
         const pulse = new THREE.LineLoop(circleGeo(1), pm); extras.push(pulse)
@@ -456,10 +600,21 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
     if (p.label) {
       const el = document.createElement('div')
       el.className = 'oc-label' + (p.focus ? ' oc-focus' : p.path ? ' oc-path' : '') + (n.kind === 'meter' ? ' oc-sm' : '')
-      const sub = n.kind === 'root' ? '' : `<i style="color:${n.health === 'normal' ? '#64748b' : TIER[n.health] === TIER.none ? '#94a3b8' : TIER[n.health]}">${n.sub}</i>`
-      el.innerHTML = `<b>${n.label}</b>${sub}`
-      label = new CSS2DObject(el); label.center.set(0.5, 1)
-      group.add(label); labels.push(label)
+      const sub = p.issues ? (p.peer ? ['白名單 DCU'] : issueLabels(p.issues, n.kind)) : [n.sub]
+      const name = document.createElement('b')
+      name.textContent = n.label
+      el.appendChild(name)
+      for (const text of sub) {
+        const detail = document.createElement('i')
+        detail.style.color = p.issues ? (text.startsWith('它台連入') ? CROSS : p.peer ? '#546762' : RADIAL_COLORS.off) : RADIAL_COLORS[n.health]
+        detail.textContent = text
+        el.appendChild(detail)
+      }
+      label = new CSS2DObject(el)
+      label.center.set(0.5, 0)
+      label.renderOrder = p.focus ? 2 : p.path ? 1 : 0
+      const origin = p.par ? byKey.get(p.par)?.p ?? p.ring?.c : undefined
+      group.add(label); labels.push({ object: label, radius: p.r, context, origin })
     }
     follow.push({ p, s, extras, label, born, from, arc })
   }
@@ -476,7 +631,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
       f.s.position.copy(f.p.p); f.s.scale.setScalar(((f.p.r * 2) / 0.84) * sc)
       f.extras.forEach((x) => x.position.copy(f.p.p))
       if (f.label) {
-        f.label.position.set(f.p.p.x, f.p.p.y + f.p.r * 1.05 + 0.4, f.p.p.z)
+        f.label.position.copy(f.p.p)
         f.label.element.style.visibility = f.born && k < 0.6 ? 'hidden' : 'visible'
       }
     }
@@ -493,7 +648,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
     place(k, k >= 1)
     return k < 1
   }
-  return { group, anim, pickables: L.nodes, mats, labels, step }
+  return { group, anim, pickables: L.nodes, mats, contextPoints, labels, styleView, step }
 }
 
 /**
@@ -577,19 +732,32 @@ function disposeGroup(g: THREE.Object3D) {
  * ===================================================================== */
 const VIEW_DIR: Record<ConeView, THREE.Vector3> = {
   explore: new THREE.Vector3(0, 0.4, 1).normalize(),
-  top: new THREE.Vector3(0, 1, 0.02).normalize(), // 不能剛好垂直，OrbitControls 會失去方位
+  top: new THREE.Vector3(0, 1, 0.001).normalize(),
 }
-/** 俯視只看焦點以下：依主圈半徑（加上底下淡淡那圈）決定高度，小圈也能放大看清楚 */
-const viewDist = (L: Layout, v: ConeView) => (v === 'top' ? Math.max(80, (L.mainR + 18) * 3.4) : L.dist)
+const VIEWS = [
+  { id: 'explore', name: '探索', icon: Orbit },
+  { id: 'top', name: '俯視', icon: CircleDot },
+] as const
+const recenter = (engine: Engine, layout: Layout, view: ConeView) => {
+  const aspect = Math.min(1, engine.resolution.x / engine.resolution.y)
+  const topDistance = Math.max(96, layout.topRadius / (Math.tan(Math.PI / 12) * aspect * 0.74) - LEVEL_H)
+  const topTarget = layout.topTarget.clone()
+  // 電表轉盤在底部，俯視時把同一圈投影到它上方。
+  if (layout.dial) topTarget.z += layout.ringRadius * 0.26
+  const distance = view === 'top' ? topDistance * (layout.dial ? 1.17 : 1) : layout.dist
+  engine.flyTo(view === 'top' ? topTarget : layout.target, distance, VIEW_DIR[view])
+}
 
-export function OpsCone3D({ sel, opt, onPick, onHover, hoverCity, view = 'explore' }: Props) {
+export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, workspace }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const eng = useRef<Engine | null>(null)
   const [pages, setPages] = useState<Pages>({})
-  const [help, setHelp] = useState(false)
+  const [view, setView] = useState<ConeView>('top')
 
-  // 俯視時上層的圈離鏡頭近、會蓋住焦點的星爆：只畫焦點以下（回上層用左側路徑或再點一次焦點）
-  const L = useMemo(() => layoutCone(sel, view === 'top' ? { ...opt, up: 0 } : opt, pages), [sel, opt, pages, view])
+  // 兩個視角共用節點位置和場景，切換視角只更新相機及背景層的對比。
+  const issueIndex = useMemo(() => opt.issueOnly ? indexIssues(sel.district ? sel.city : null, sel.district) : null,
+    [opt.issueOnly, sel.district ? sel.city : null, sel.district])
+  const L = useMemo(() => layoutCone(sel, opt, pages, issueIndex), [sel, opt, pages, issueIndex])
 
   const lastPathKey = useRef('')
   useEffect(() => {
@@ -611,6 +779,7 @@ export function OpsCone3D({ sel, opt, onPick, onHover, hoverCity, view = 'explor
         else onPick(p.n.pick)
       },
       hover: (h) => cb.current.onHover(h),
+      changeView: (next) => { cb.current.onHover(null); setView(next) },
     }
   }, [])
 
@@ -619,79 +788,78 @@ export function OpsCone3D({ sel, opt, onPick, onHover, hoverCity, view = 'explor
   useEffect(() => { eng.current?.setContent(L) }, [L])
   useEffect(() => {
     const e = eng.current; if (!e) return
-    const pk = L.path.map((x) => x.key).join('/')
+    const pk = L.path.map((x) => x.key).join('/') + (opt.issueOnly ? `:${opt.issues.offline}/${opt.issues.inbound}` : '')
     const moved = pk !== lastPathKey.current || view !== lastView.current
     lastPathKey.current = pk; lastView.current = view
-    if (moved) e.flyTo(L.target, viewDist(L, view), VIEW_DIR[view])
-  }, [L, view])
+    if (moved) recenter(e, L, view)
+  }, [L, view, opt.issueOnly, opt.issues])
 
+  useEffect(() => { eng.current?.setView(view) }, [view])
   const pathDcu = L.path.find((x) => x.kind === 'dcu')?.key ?? null
 
-  // 電表焦點＝轉盤模式：不能拖曳，用轉盤／←→／滾輪切換同一圈的電表
+  // 電表焦點保留平移與縮放，轉盤與方向鍵切換同一圈的電表。
   const dial = L.dial
-  useEffect(() => { eng.current?.setLocked(!!dial) }, [dial])
+  const focus = L.nodes.find((p) => p.focus)
+  const currentIssues = focus?.issues ?? EMPTY_ISSUES
+  useEffect(() => { eng.current?.setMeterFocus(!!dial) }, [dial])
   const spin = (d: number) => {
     if (!dial) return
     const n = dial.items.length
     onPick(dial.items[(((dial.si + d) % n) + n) % n].pick)
   }
-  const spinRef = useRef(spin); spinRef.current = spin
-  useEffect(() => {
-    if (!dial) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-      if (e.key === 'ArrowRight') { e.preventDefault(); spinRef.current(1) }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); spinRef.current(-1) }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [!!dial])
-
   useEffect(() => {
     const p = hoverCity ? L.nodes.find((x) => x.n.kind === 'city' && x.n.key === hoverCity && !x.ghost) : undefined
     eng.current?.setHighlight(p ? p.p : null, p ? p.r : 0)
   }, [hoverCity, L])
 
+  const pagers = L.pagers.length > 0 && (
+    <div className="cone-pagers flex flex-col items-end gap-1.5">
+      {L.pagers.map((pg) => (
+        <div key={pg.level} className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border bg-white text-[12px]" style={{ borderColor: CC.line }}>
+          <span className="truncate max-w-[150px]" style={{ color: CC.sub }}>{pg.title}</span>
+          <button aria-label={`${pg.title}上一頁`} disabled={pg.page <= 0} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page - 1 } }))}><ChevronLeft size={14} /></button>
+          <span className="cc-num"><b>{pg.page + 1}</b>/{pg.pages}</span>
+          <button aria-label={`${pg.title}下一頁`} disabled={pg.page >= pg.pages - 1} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page + 1 } }))}><ChevronRight size={14} /></button>
+          <span className="cc-num" style={{ color: CC.sub }}>共 {pg.total}</span>
+        </div>
+      ))}
+    </div>
+  )
   return (
-    <div className="absolute inset-0 overflow-hidden" style={{ background: BG }}>
+    <OpsWorkspace {...workspace} label="立體樹" onPick={onPick} help={<ConeHelp />} pagers={pagers}
+      crumbs={L.path.map((node) => ({ ...node, label: node.kind === 'meter' ? node.key : node.label }))}
+      camera={<SlidingMenu label="相機視角" className="cone-view-switch">
+        {VIEWS.map(({ id, name, icon: Icon }) => (
+          <button key={id} type="button" data-menu-item="" aria-pressed={view === id} onClick={() => { onHover(null); setView(id) }}><Icon size={14} />{name}</button>
+        ))}
+      </SlidingMenu>}
+      resetCamera={<button type="button" onClick={() => eng.current && recenter(eng.current, L, view)} title="回到預設視角"
+        aria-label="回到預設視角" className="cone-tool"><Crosshair size={15} /></button>}>
       <style>{LABEL_CSS}</style>
       <div ref={wrapRef} className="absolute inset-0" />
 
-      <SearchBox onPick={onPick} />
-      <div className="absolute left-[282px] top-3">
-        <button onClick={() => setHelp((v) => !v)} className="h-9 px-3 rounded-md border flex items-center gap-1.5 text-[12.5px] shrink-0"
-          style={{ background: help ? '#e0ecff' : '#fff', borderColor: CC.line, color: CC.text }}>
-          <HelpCircle size={14} />說明
-        </button>
-      </div>
-      {help && <HelpCard onClose={() => setHelp(false)} />}
-
-      {/* 分頁（同一圈超過 36 個時） */}
-      <div className="absolute right-3 top-3 flex flex-col items-end gap-1.5">
-        <button onClick={() => eng.current?.flyTo(L.target, viewDist(L, view), VIEW_DIR[view])} title="回到預設視角" className="h-8 w-8 grid place-items-center rounded-md border bg-white" style={{ borderColor: CC.line, color: CC.sub }}>
-          <Crosshair size={15} />
-        </button>
-        {L.pagers.map((pg) => (
-          <div key={pg.level} className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border bg-white text-[12px]" style={{ borderColor: CC.line }}>
-            <span className="truncate max-w-[150px]" style={{ color: CC.sub }}>{pg.title}</span>
-            <button disabled={pg.page <= 0} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page - 1 } }))}><ChevronLeft size={14} /></button>
-            <span className="cc-num"><b>{pg.page + 1}</b>/{pg.pages}</span>
-            <button disabled={pg.page >= pg.pages - 1} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page + 1 } }))}><ChevronRight size={14} /></button>
-            <span className="cc-num" style={{ color: CC.sub }}>共 {pg.total}</span>
-          </div>
-        ))}
-      </div>
-
       {sel.district && (
-        <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="absolute left-3 top-[52px] h-8 px-3 rounded-md flex items-center gap-1.5 text-[12px] border bg-white"
+        <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-district absolute left-3 h-8 px-3 rounded-md flex items-center gap-1.5 text-[12px] border bg-white"
           style={{ borderColor: CC.line, color: CC.text }}>
           行政區：{sel.district}<X size={13} />
         </button>
       )}
 
-      {pathDcu && <CrossCard dcuId={pathDcu} onPick={onPick} />}
+      {opt.issueOnly && (
+        <div className={`cone-issue-caption${sel.district ? ' cone-issue-caption-district' : ''}`}>
+          <h2>問題分布</h2>
+          <div className="cone-issue-stats" aria-live="polite">
+            {opt.issues.offline && focus?.n.kind !== 'meter' && <span><b>{currentIssues.offlineDcus.toLocaleString()}</b> DCU 斷線</span>}
+            {opt.issues.offline && <span><b>{currentIssues.offlineMeters.toLocaleString()}</b> 電表斷線</span>}
+            {opt.issues.inbound && <span className="cone-inbound"><b>{currentIssues.inbound.toLocaleString()}</b> 它台連入</span>}
+          </div>
+          {!hasIssues(currentIssues) && <p>{opt.issues.offline || opt.issues.inbound ? '此範圍無符合條件的節點' : '請選擇問題類型'}</p>}
+        </div>
+      )}
+      {pathDcu && !opt.issueOnly && <CrossCard dcuId={pathDcu} onPick={onPick} />}
       {dial && <MeterDial dial={dial} onSpin={spin} onPick={onPick} />}
-    </div>
+      <ConeFilters opt={opt} onChange={onChange} meterScope={!!pathDcu} hasDial={!!dial} />
+    </OpsWorkspace>
   )
 }
 
@@ -740,9 +908,13 @@ export function CrossCard({ dcuId, onPick }: { dcuId: string; onPick: (p: Partia
 /**
  * 電表轉盤（主畫面底部中央）：露出上半圈的旋鈕，頂端指針＝鏡頭正前方的焦點電表，
  * 右邊刻度＝3D 圈上焦點右側的電表。轉盤跟 3D 那一圈同步沿圓弧轉動；
- * ←→、滾輪、兩側按鈕或點刻度切換（電表層不提供拖曳）。
+ * ←→、滾輪、兩側按鈕或點刻度切換。
  */
 const DIAL = 420, DIAL_R = 176
+const DIAL_HOLD_DELAY = 325, DIAL_REPEAT_DELAY = 140
+type DialDirection = -1 | 1
+type DialHoldSource = number | 'ArrowLeft' | 'ArrowRight'
+
 export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d: number) => void; onPick: (p: Partial<Selection>) => void }) {
   const { items, si, dcu } = dial
   const n = items.length, cur = items[si]
@@ -754,15 +926,67 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
   if (rot.current && rot.current.dcu === dcu.key) deg = rot.current.deg + ((((target - rot.current.deg) % 360) + 540) % 360) - 180
   rot.current = { dcu: dcu.key, deg }
   const lastWheel = useRef(0)
+  const spin = useRef(onSpin)
+  spin.current = onSpin
+  const hold = useRef<{ source: DialHoldSource; timer: number } | null>(null)
+
+  const stopHold = useCallback((source?: DialHoldSource) => {
+    if (!hold.current || (source !== undefined && source !== hold.current.source)) return
+    window.clearTimeout(hold.current.timer)
+    hold.current = null
+  }, [])
+  const startHold = useCallback((source: DialHoldSource, direction: DialDirection) => {
+    stopHold()
+    const repeat = () => {
+      if (hold.current?.source !== source) return
+      hold.current.timer = window.setTimeout(repeat, DIAL_REPEAT_DELAY)
+      spin.current(direction)
+    }
+    hold.current = { source, timer: window.setTimeout(repeat, DIAL_HOLD_DELAY) }
+    spin.current(direction)
+  }, [stopHold])
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable]')) return
+      e.preventDefault()
+      if (!e.repeat) startHold(e.key, e.key === 'ArrowLeft' ? -1 : 1)
+    }
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') stopHold(e.key)
+    }
+    const release = () => stopHold()
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', release)
+    document.addEventListener('visibilitychange', release)
+    return () => {
+      release()
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keyup', onKeyUp)
+      window.removeEventListener('blur', release)
+      document.removeEventListener('visibilitychange', release)
+    }
+  }, [dcu.key, startHold, stopHold])
+
+  const press = (e: React.PointerEvent<HTMLButtonElement>, direction: DialDirection) => {
+    if (e.button !== 0 || !e.isPrimary) return
+    e.currentTarget.setPointerCapture(e.pointerId)
+    startHold(e.pointerId, direction)
+  }
+  const release = (e: React.PointerEvent<HTMLButtonElement>) => stopHold(e.pointerId)
   const onWheel = (e: React.WheelEvent) => {
     const now = performance.now()
     if (now - lastWheel.current < 160 || Math.abs(e.deltaY) < 2) return
     lastWheel.current = now; onSpin(e.deltaY > 0 ? 1 : -1)
   }
   const col = TIER[cur.health]
-  const btn = 'absolute bottom-3 h-10 w-10 grid place-items-center rounded-full border bg-white hover:bg-slate-50 shadow-sm'
+  const btn = 'absolute bottom-3 h-10 w-10 grid place-items-center rounded-full border bg-white hover:bg-slate-50 shadow-sm touch-none'
   return (
-    <div className="absolute -translate-x-1/2 bottom-0 z-10 select-none" style={{ left: `max(50%, ${384 + DIAL / 2}px)` }} onWheel={onWheel} data-dial>
+    <div className="absolute -translate-x-1/2 bottom-0 z-10 select-none"
+      style={{ left: `min(max(50%, ${384 + DIAL / 2}px), max(50%, calc(100% - ${DIAL / 2}px)))` }} onWheel={onWheel} data-dial>
       <div className="relative" style={{ width: DIAL, height: c + 4, overflow: 'hidden' }}>
         <svg width={DIAL} height={DIAL} style={{ position: 'absolute', left: 0, top: 0 }}>
           <circle cx={c} cy={c} r={DIAL_R + 18} fill="rgba(255,255,255,.94)" stroke={CC.lineMid} />
@@ -792,17 +1016,73 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
           <div className="text-[13.5px] mt-1 whitespace-nowrap" style={{ color: col === TIER.none ? CC.sub : col }}>
             {cur.sub}{cur.cross && <b className="ml-1" style={{ color: CROSS }}>{cur.cross.dir === 'out' ? '↗連入它台' : '↙它台連入'}</b>}
           </div>
-          <div className="text-[11px] mt-1.5" style={{ color: CC.sub }}>← → 或滾輪轉動</div>
+          <div className="text-[11px] mt-1.5" style={{ color: CC.sub }}>長按 ← → 連續切換，也可滾輪轉動</div>
         </div>
-        <button className={btn} style={{ left: c - DIAL_R + 6, borderColor: CC.line, color: CC.text }} onClick={() => onSpin(-1)} title="上一顆（←）"><ChevronLeft size={20} /></button>
-        <button className={btn} style={{ right: c - DIAL_R + 6, borderColor: CC.line, color: CC.text }} onClick={() => onSpin(1)} title="下一顆（→）"><ChevronRight size={20} /></button>
+        {([-1, 1] as const).map((direction) => {
+          const prev = direction === -1
+          const label = prev ? '上一顆（←）' : '下一顆（→）'
+          return (
+            <button key={direction} type="button" className={btn} style={{ [prev ? 'left' : 'right']: c - DIAL_R + 6, borderColor: CC.line, color: CC.text }}
+              aria-label={label} title={label} onPointerDown={(e) => press(e, direction)}
+              onPointerUp={release} onPointerCancel={release} onLostPointerCapture={release}
+              onClick={(e) => { if (e.detail === 0) onSpin(direction) }}>
+              {prev ? <ChevronLeft size={20} /> : <ChevronRight size={20} />}
+            </button>
+          )
+        })}
       </div>
     </div>
   )
 }
 
-/** 立體樹圖例（放在左欄 Panel 裡，2026-12-07 從主畫面右下移出） */
-export function ConeLegend() {
+function ConeFilters({ opt, onChange, meterScope, hasDial }: { opt: ConeOpt; onChange: (opt: ConeOpt) => void; meterScope: boolean; hasDial: boolean }) {
+  const tiers: [Health, string][] = [...TIER_LABEL, ['none', '停用']]
+  const issueTypes: [IssueKind, string, string][] = [
+    ['offline', '斷線', RADIAL_COLORS.off], ['inbound', '它台連入', CROSS],
+  ]
+  const changed = opt.up !== DEFAULT_CONE.up || opt.down !== DEFAULT_CONE.down || tiers.some(([key]) => !opt.tiers[key])
+  return (
+    <div className={`cone-filters${hasDial ? ' cone-filters-dial' : ''}`}>
+      <SlidingMenu label="顯示範圍" className="cone-scope-menu">
+        <button type="button" data-menu-item="" aria-pressed={!opt.issueOnly} onClick={() => onChange({ ...opt, issueOnly: false })}>全部</button>
+        <button type="button" data-menu-item="" aria-pressed={opt.issueOnly} onClick={() => onChange({ ...opt, issueOnly: true })}>只看問題</button>
+      </SlidingMenu>
+      {opt.issueOnly ? (
+        <SlidingMenu label="問題類型" className="cc-slider-multiple cone-issue-types" hoverOnly>
+          {issueTypes.map(([key, name, color]) => (
+            <button key={key} type="button" data-menu-item="" aria-pressed={opt.issues[key]}
+              onClick={() => onChange({ ...opt, issues: { ...opt.issues, [key]: !opt.issues[key] } })}>
+              <i style={{ background: color }} />{name}
+            </button>
+          ))}
+        </SlidingMenu>
+      ) : <>
+      <div className="cone-filter-header">
+        {([['上游', 'up', [1, 2, 3, 4]], ['下游', 'down', [1, 2]]] as const).map(([label, key, levels]) => (
+          <div className="cone-filter-depth" key={key}>
+            <span>{label}</span>
+            <SlidingMenu label={label} className="cc-slider-numbers">
+              {levels.map((n) => <button key={n} type="button" aria-label={`${n} 層`} data-menu-item="" aria-pressed={opt[key] === n}
+                onClick={() => onChange({ ...opt, [key]: n })}>{n}</button>)}
+            </SlidingMenu>
+          </div>
+        ))}
+        {changed && <button type="button" className="ml-auto" onClick={() => onChange(DEFAULT_CONE)}>重設</button>}
+      </div>
+      <SlidingMenu label="連線分級篩選" className="cc-slider-grid cc-slider-multiple cone-filter-tiers" hoverOnly>
+        {tiers.map(([key, name]) => (
+          <button key={key} type="button" data-menu-item="" aria-pressed={opt.tiers[key]} onClick={() => onChange({ ...opt, tiers: { ...opt.tiers, [key]: !opt.tiers[key] } })}>
+            <i style={{ background: RADIAL_COLORS[key] }} />{meterScope && key === 'warn' ? '注意／歸屬錯誤' : name}
+          </button>
+        ))}
+      </SlidingMenu>
+      <details className="cone-legend"><summary>圖例 <ChevronDown size={13} /></summary><ConeLegend /></details>
+      </>}
+    </div>
+  )
+}
+
+function ConeLegend() {
   const row = 'flex items-center gap-1.5 whitespace-nowrap'
   const head = 'text-[11px] font-semibold mb-0.5'
   return (
@@ -810,7 +1090,7 @@ export function ConeLegend() {
       <div>
         <div className={head} style={{ color: CC.sub }}>連線顏色＝連線率</div>
         <div className="grid grid-cols-2 gap-x-2 gap-y-1">
-          {TIER_LABEL.map(([k, t]) => <span key={k} className={row}><i className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: TIER[k] }} />{t}</span>)}
+          {TIER_LABEL.map(([k, t]) => <span key={k} className={row}><i className="inline-block w-2.5 h-2.5 rounded-sm" style={{ background: RADIAL_COLORS[k] }} />{t}</span>)}
         </div>
       </div>
       <div>
@@ -833,10 +1113,9 @@ export function ConeLegend() {
         </div>
       </div>
       <div>
-        <div className={head} style={{ color: CC.sub }}>節點灰階＝層級</div>
+        <div className={head} style={{ color: CC.sub }}>圓大小＝同層電表數</div>
         <span className={row}>
-          {(['city', 'office', 'dcu', 'meter'] as Kind[]).map((k) => <i key={k} className="inline-block w-3 h-3 rounded-full border" style={{ background: KIND_FILL[k], borderColor: STROKE }} />)}
-          縣市 → 電表
+          {[8, 11, 14].map((size) => <i key={size} className="inline-block rounded-full border" style={{ width: size, height: size, background: '#fff', borderColor: STROKE }} />)}
           <i className="inline-block w-3 h-3 rounded-full ml-2" style={{ background: PATH_BLUE }} />焦點
         </span>
       </div>
@@ -844,39 +1123,41 @@ export function ConeLegend() {
   )
 }
 
-function HelpCard({ onClose }: { onClose: () => void }) {
+function ConeHelp() {
   const items: [string, string][] = [
-    ['拖曳', '旋轉視角（也可按住 Alt）'],
-    ['右鍵拖曳／空白鍵＋拖曳', '平移'],
+    ['左鍵橫向／斜向拖曳', '平移圖面（電表層也可使用）'],
+    ['左鍵往下／往上拖曳', '探索往下拖轉到俯視，俯視往上拖回探索'],
+    ['Shift＋左鍵拖曳', '在探索視角旋轉（全台至 DCU 層）'],
     ['滾輪', '縮放'],
+    ['探索時往下滑', '切到俯視，接著可用滾輪縮放'],
     ['點節點', '展開下一層；再點一次已選節點收合'],
     ['雙擊節點', '鏡頭對準該節點'],
-    ['電表層：轉盤／← →', '轉動整圈切換電表（此層不能拖曳）'],
+    ['電表層：轉盤／← →', '切換電表，長按可連續切換'],
   ]
   return (
-    <div className="absolute left-3 top-[52px] w-[380px] rounded-lg border bg-white shadow-lg p-4 text-[12px] z-20" style={{ borderColor: CC.line, color: CC.text }}>
-      <div className="flex items-center mb-2 font-bold text-[13px]">操作說明<button className="ml-auto" onClick={onClose}><X size={14} /></button></div>
+    <>
       <div className="flex flex-col gap-1 mb-3" style={{ color: CC.sub }}>
         <span>連線顏色：<b style={{ color: CC.text }}>下一層的連線率分級</b></span>
         <span>連線粗細：<b style={{ color: CC.text }}>涵蓋的電表數</b></span>
-        <span>節點灰階：<b style={{ color: CC.text }}>層級類型</b>（越深越上層），藍色實心＝目前焦點</span>
+        <span>圓點大小：<b style={{ color: CC.text }}>同層電表數</b>，藍色實心＝目前焦點</span>
       </div>
       <div className="flex flex-col gap-1.5">
         {items.map(([k, v]) => (
-          <div key={k} className="flex gap-3"><span className="shrink-0 w-[168px] whitespace-nowrap px-1.5 py-0.5 rounded border text-center text-[11px] font-medium" style={{ borderColor: CC.lineMid, background: '#f8fafc' }}>{k}</span><span>{v}</span></div>
+          <div key={k} className="cone-help-row"><span>{k}</span><span>{v}</span></div>
         ))}
       </div>
-    </div>
+    </>
   )
 }
 
 const LABEL_CSS = `
-.oc-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.15; font-family: 'Noto Sans TC', sans-serif; color: #1e293b; font-size: 11px;
-  text-shadow: 0 0 3px #eef1f6, 0 0 3px #eef1f6, 0 0 2px #eef1f6; }
-.oc-label b { display: block; font-weight: 500; }
+.oc-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1c2b28; font-size: 12px;
+  padding: 2px 4px; border-radius: 3px; background: #f7f8f4; }
+.oc-label b { display: block; font-weight: 600; }
 .oc-label i { display: block; font-style: normal; font-size: 10px; font-family: Rubik, sans-serif; }
 .oc-sm { font-size: 10px; }
 .oc-path b { font-weight: 700; color: #1d4ed8; }
+.oc-focus { background: #edf4ff; box-shadow: 0 0 0 1px #b9d0ff; }
 .oc-focus b { font-weight: 700; color: #1d4ed8; font-size: 13px; }
 `
 
@@ -884,13 +1165,13 @@ const LABEL_CSS = `
  * three.js 引擎（淺色、無光暈）
  * ===================================================================== */
 interface Engine {
-  handlers: { pick: (p: PN) => void; hover: (h: HoverInfo | null) => void }
+  handlers: { pick: (p: PN) => void; hover: (h: HoverInfo | null) => void; changeView: (view: ConeView) => void }
   resolution: THREE.Vector2
   setContent: (L: Layout) => void
   setHighlight: (p: THREE.Vector3 | null, r: number) => void
   flyTo: (target: THREE.Vector3, dist: number, dir: THREE.Vector3 | null) => void
-  /** 電表轉盤模式：鎖住拖曳（旋轉／平移），只留滾輪縮放與點選 */
-  setLocked: (locked: boolean) => void
+  setView: (view: ConeView) => void
+  setMeterFocus: (active: boolean) => void
   destroy: () => void
 }
 
@@ -911,6 +1192,7 @@ function createEngine(host: HTMLDivElement): Engine {
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true; controls.dampingFactor = 0.1
   controls.minDistance = 15; controls.maxDistance = 900; controls.screenSpacePanning = true
+  controls.mouseButtons.LEFT = THREE.MOUSE.PAN
 
   const resolution = new THREE.Vector2(1, 1)
   // 外部指定的高亮（台灣小地圖滑過）：實心琥珀光圈＋往外擴散的水平環
@@ -921,9 +1203,14 @@ function createEngine(host: HTMLDivElement): Engine {
   const hlRing = new THREE.LineLoop(circleGeo(1), hlMat); hl.add(hlRing)
   let hlR = 1
   let content: Built | null = null
+  let view: ConeView = 'top'
+  let meterFocus = false
+  const updateRotation = () => { controls.enableRotate = view === 'explore' && !meterFocus }
   let exit: ReturnType<typeof buildExit> = null
   let entering = false
   let tween: { t0: number; fromT: THREE.Vector3; toT: THREE.Vector3; fromP: THREE.Vector3; toP: THREE.Vector3 } | null = null
+  // 手動拖曳或縮放時由使用者接手鏡頭。
+  controls.addEventListener('start', () => { tween = null })
 
   const resize = () => {
     const w = host.clientWidth || 1, h = host.clientHeight || 1
@@ -937,52 +1224,147 @@ function createEngine(host: HTMLDivElement): Engine {
 
   // 螢幕空間挑選（最近的節點）
   const v = new THREE.Vector3()
+  const placeLabel = createOutwardLabelLayout(camera, resolution)
+  const focalLength = () => resolution.y * camera.projectionMatrix.elements[5] / 2
   const pickAt = (cx: number, cy: number): PN | null => {
     if (!content) return null
     const rect = renderer.domElement.getBoundingClientRect()
     const x = cx - rect.left, y = cy - rect.top
-    const f = rect.height / 2 / Math.tan((camera.fov * Math.PI) / 360)
+    const f = focalLength()
     let best: PN | null = null, bestScore = Infinity
     for (const p of content.pickables) {
       v.copy(p.p)
       const d = v.distanceTo(camera.position)
       v.project(camera)
-      if (v.z > 1) continue
+      if (v.z > 1 || v.z < -1) continue
       const sx = ((v.x + 1) / 2) * rect.width, sy = ((1 - v.y) / 2) * rect.height
       const rad = Math.max(6, (p.r * f) / d + 2)
       const dd = Math.hypot(sx - x, sy - y)
       // 同距離時偏好非淡層、較靠近鏡頭
-      const score = dd / rad + (p.ghost ? 0.3 : 0) + d * 1e-4
+      const isContext = view === 'top' && content.contextPoints.has(p.p)
+      const score = dd / rad + (p.ghost ? 0.3 : 0) + (isContext ? 0.9 : 0) + d * 1e-4
       if (dd <= rad && score < bestScore) { bestScore = score; best = p }
     }
     return best
   }
-  let down: { x: number; y: number } | null = null
-  const onMove = (e: PointerEvent) => {
-    const p = pickAt(e.clientX, e.clientY)
-    renderer.domElement.style.cursor = p ? 'pointer' : locked ? 'default' : panKey ? 'move' : 'grab'
-    eng.handlers.hover(p ? { x: e.clientX, y: e.clientY, title: `${KIND_LABEL[p.n.kind]}・${p.n.kind === 'meter' ? p.n.key : p.n.label}`, lines: p.n.info, color: TIER[p.n.health] === TIER.none ? '#64748b' : TIER[p.n.health] } : null)
-  }
-  const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY } }
-  const onUp = (e: PointerEvent) => {
-    if (down && e.button === 0 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5) { const p = pickAt(e.clientX, e.clientY); if (p) eng.handlers.pick(p) }
-    down = null
-  }
-  const onDbl = (e: MouseEvent) => { if (locked) return; const p = pickAt(e.clientX, e.clientY); if (p) eng.flyTo(p.p.clone(), camera.position.distanceTo(controls.target) * 0.7, null) }
-  const onLeave = () => eng.handlers.hover(null)
-  // 空白鍵按住＝左鍵平移（參考稿的 Space 拖曳）
-  let panKey = false, locked = false
-  const typing = (e: KeyboardEvent) => e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.code !== 'Space' || typing(e) || locked) return
-    e.preventDefault()
-    if (!panKey) { panKey = true; controls.mouseButtons.LEFT = THREE.MOUSE.PAN }
-  }
-  const onKeyUp = (e: KeyboardEvent) => { if (e.code === 'Space') { panKey = false; controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE } }
   const el = renderer.domElement
-  el.addEventListener('pointermove', onMove); el.addEventListener('pointerdown', onDown); el.addEventListener('pointerup', onUp)
+  el.style.cursor = 'grab'
+  type Tilt = { view: ConeView; target: THREE.Vector3; direction: THREE.Vector3; distance: number; progress: number }
+  type MouseDrag = { mode: 'undecided' | 'pan' | 'tilt'; lastX: number; lastY: number; tilt?: Tilt }
+  let down: { id: number; x: number; y: number; dragged: boolean; mouse?: MouseDrag } | null = null
+  const panOffset = new THREE.Vector3()
+  const panUp = new THREE.Vector3()
+  const tiltDirection = new THREE.Vector3()
+  const moveMouse = (drag: MouseDrag, dx: number, dy: number, x: number, y: number) => {
+    const towardNext = view === 'explore' ? dy : -dy
+    if (drag.mode === 'undecided') {
+      if (Math.hypot(dx, dy) < 9) return
+      tween = null
+      if (towardNext > 0 && Math.abs(dy) > Math.abs(dx) * 1.45) {
+        drag.mode = 'tilt'
+        drag.tilt = {
+          view: view === 'explore' ? 'top' : 'explore',
+          target: controls.target.clone(),
+          direction: camera.position.clone().sub(controls.target).normalize(),
+          distance: camera.position.distanceTo(controls.target),
+          progress: 0,
+        }
+      } else {
+        drag.mode = 'pan'
+      }
+    }
+    if (drag.tilt) {
+      const tilt = drag.tilt
+      const travel = tilt.view === 'top' ? dy : -dy
+      tilt.progress = THREE.MathUtils.clamp((travel - 9) / 128, 0, 1)
+      tiltDirection.copy(tilt.direction).lerp(VIEW_DIR[tilt.view], tilt.progress).normalize()
+      camera.position.copy(tilt.target).addScaledVector(tiltDirection, tilt.distance)
+    } else {
+      const unitsPerPixel = camera.position.distanceTo(controls.target) / focalLength()
+      panOffset.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar((drag.lastX - x) * unitsPerPixel)
+      panUp.setFromMatrixColumn(camera.matrixWorld, 1).multiplyScalar((y - drag.lastY) * unitsPerPixel)
+      panOffset.add(panUp)
+      controls.target.add(panOffset)
+      camera.position.add(panOffset)
+    }
+    drag.lastX = x
+    drag.lastY = y
+  }
+  const onMove = (e: PointerEvent) => {
+    if (down?.id === e.pointerId) {
+      const dx = e.clientX - down.x, dy = e.clientY - down.y
+      down.dragged ||= Math.hypot(dx, dy) >= 5
+      if (down.mouse) moveMouse(down.mouse, dx, dy, e.clientX, e.clientY)
+      return
+    }
+    const p = pickAt(e.clientX, e.clientY)
+    el.style.cursor = p ? 'pointer' : 'grab'
+    eng.handlers.hover(p ? {
+      x: e.clientX, y: e.clientY, title: `${KIND_LABEL[p.n.kind]}・${p.n.kind === 'meter' ? p.n.key : p.n.label}`,
+      lines: p.issues ? (p.peer ? ['白名單 DCU'] : issueLabels(p.issues, p.n.kind)) : p.n.info,
+      color: p.issues ? issueColor(p.issues) : RADIAL_COLORS[p.n.health],
+    } : null)
+  }
+  const onDown = (e: PointerEvent) => {
+    if (!e.isPrimary) return
+    const direct = e.pointerType === 'mouse' && e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey
+    if (direct) {
+      // 先由這裡判定平移或傾斜，再由同一個相機處理拖曳。
+      e.stopImmediatePropagation()
+      el.setPointerCapture(e.pointerId)
+    }
+    down = {
+      id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false,
+      mouse: direct ? { mode: 'undecided', lastX: e.clientX, lastY: e.clientY } : undefined,
+    }
+    el.style.cursor = 'grabbing'
+    eng.handlers.hover(null)
+  }
+  const finish = (e: PointerEvent, released: boolean) => {
+    if (down?.id !== e.pointerId) return
+    const tilt = down.mouse?.tilt
+    const travel = e.clientY - down.y
+    down = null
+    el.style.cursor = 'grab'
+    if (!tilt) return
+    const towardNext = tilt.view === 'top' ? travel : -travel
+    if (released && towardNext >= 64) eng.handlers.changeView(tilt.view)
+    else eng.flyTo(tilt.target, tilt.distance, tilt.direction)
+  }
+  const onCancel = (e: PointerEvent) => finish(e, false)
+  const onUp = (e: PointerEvent) => {
+    if (down?.id !== e.pointerId) return
+    if (!down.dragged && e.button === 0 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5) {
+      const p = pickAt(e.clientX, e.clientY)
+      if (p) eng.handlers.pick(p)
+    }
+    finish(e, true)
+  }
+  const onDbl = (e: MouseEvent) => { if (!controls.enableRotate) return; const p = pickAt(e.clientX, e.clientY); if (p) eng.flyTo(p.p.clone(), camera.position.distanceTo(controls.target) * 0.7, null) }
+  const onLeave = () => eng.handlers.hover(null)
+  let wheelAt = -Infinity
+  let wheelTravel = 0
+  let switchingGesture = false
+  const onViewWheel = (event: WheelEvent) => {
+    if (event.ctrlKey || event.metaKey) return
+    if (down?.mouse) { event.preventDefault(); event.stopImmediatePropagation(); return }
+    const now = performance.now()
+    if (now - wheelAt > 180) { wheelTravel = 0; switchingGesture = false }
+    if (!switchingGesture && (view !== 'explore' || event.deltaY <= 0 || Math.abs(event.deltaX) > event.deltaY)) return
+    wheelAt = now
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (switchingGesture) return
+    wheelTravel += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? resolution.y : 1)
+    if (wheelTravel >= 24) {
+      switchingGesture = true
+      eng.handlers.changeView('top')
+    }
+  }
+  el.addEventListener('pointermove', onMove); el.addEventListener('pointerdown', onDown, true); el.addEventListener('pointerup', onUp)
+  el.addEventListener('pointercancel', onCancel); el.addEventListener('lostpointercapture', onCancel)
   el.addEventListener('dblclick', onDbl); el.addEventListener('pointerleave', onLeave)
-  window.addEventListener('keydown', onKeyDown); window.addEventListener('keyup', onKeyUp)
+  el.addEventListener('wheel', onViewWheel, { capture: true, passive: false })
 
   const clock = new THREE.Clock()
   let raf = 0
@@ -998,11 +1380,6 @@ function createEngine(host: HTMLDivElement): Engine {
     // 霧跟著鏡頭距離走：焦點附近清楚、背後的圈淡出
     const d = camera.position.distanceTo(controls.target)
     fog.near = d * 0.85; fog.far = d * 1.9
-    // 標籤跟著霧一起淡出（CSS 標籤不吃 WebGL 霧）
-    content?.labels.forEach((o) => {
-      const f = Math.min(1, Math.max(0, (camera.position.distanceTo(o.position) - fog.near) / (fog.far - fog.near)))
-      o.element.style.opacity = String(1 - f * 0.9)
-    })
     const now = performance.now()
     if (content && entering) entering = content.step(now)
     if (exit && !exit.step(now)) { scene.remove(exit.group); disposeGroup(exit.group); exit = null }
@@ -1010,12 +1387,17 @@ function createEngine(host: HTMLDivElement): Engine {
     if (hl.visible) { const q = (t * 1.3) % 1; hlRing.scale.setScalar(hlR * (1.6 + q * 3)); hlMat.opacity = 1 - q; hlDisc.scale.setScalar(hlR * 4.2) }
     controls.update()
     renderer.render(scene, camera)
+    content?.labels.forEach(({ object, radius, context, origin }) => {
+      const depth = placeLabel(object, object.position, radius, origin)
+      const f = THREE.MathUtils.clamp((depth - fog.near) / (fog.far - fog.near), 0, 1)
+      object.element.style.opacity = ((1 - f * 0.72) * (view === 'top' && context ? 0.22 : 1)).toFixed(2)
+    })
     labels.render(scene, camera)
   }
   loop()
 
   const eng: Engine = {
-    handlers: { pick: () => {}, hover: () => {} },
+    handlers: { pick: () => {}, hover: () => {}, changeView: () => {} },
     resolution,
     setContent(L) {
       // 留下的節點從目前位置（可能還在動畫中）接著滑；消失的節點交給 exit 縮回
@@ -1028,6 +1410,7 @@ function createEngine(host: HTMLDivElement): Engine {
         scene.remove(content.group); disposeGroup(content.group)
       }
       content = b; scene.add(b.group); entering = true
+      b.styleView(view)
     },
     setHighlight(p, r) {
       hl.visible = !!p
@@ -1037,14 +1420,16 @@ function createEngine(host: HTMLDivElement): Engine {
       const d = dir ? dir.clone().normalize() : camera.position.clone().sub(controls.target).normalize()
       tween = { t0: performance.now(), fromT: controls.target.clone(), toT: target.clone(), fromP: camera.position.clone(), toP: target.clone().add(d.multiplyScalar(dist)) }
     },
-    setLocked(on) {
-      locked = on
-      controls.enableRotate = !on; controls.enablePan = !on
-      if (on) { panKey = false; controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE }
+    setView(next) {
+      view = next
+      content?.styleView(view)
+      updateRotation()
     },
+    setMeterFocus(active) { meterFocus = active; updateRotation() },
     destroy() {
+      el.removeEventListener('pointerdown', onDown, true)
+      el.removeEventListener('wheel', onViewWheel, true)
       cancelAnimationFrame(raf); ro.disconnect(); controls.dispose()
-      window.removeEventListener('keydown', onKeyDown); window.removeEventListener('keyup', onKeyUp)
       if (content) disposeGroup(content.group)
       if (exit) disposeGroup(exit.group)
       renderer.dispose()

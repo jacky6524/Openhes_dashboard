@@ -8,7 +8,7 @@
  *
  * 版面計算在 galaxyLayout.ts；這裡只負責畫、挑選（螢幕空間最近點）與鏡頭。
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js'
@@ -19,8 +19,10 @@ import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRe
 import { ChevronLeft, ChevronRight, Search, RotateCw, Crosshair } from 'lucide-react'
 import { DCUS, cityStats, METERS, dcuById } from '@/data/dcuFleet'
 import { officeLabel, type Health, type Selection } from '@/data/commandCenter'
-import { buildExplore, buildPanorama, type GNode, type GScene, type V3 } from './galaxyLayout'
-import { CC, HC } from './ccTheme'
+import { buildExplore, buildOrbScene, buildPanorama, type GNode, type GScene, type V3 } from './galaxyLayout'
+import { CC, HC, SHOWCASE_COLORS } from './ccTheme'
+import { SlidingMenu } from './SlidingMenu'
+import { createOutwardLabelLayout } from './outwardLabels'
 import type { HoverInfo } from './types'
 
 
@@ -29,6 +31,7 @@ export type GalaxyMode = 'panorama' | 'explore' | 'top' | 'alarm'
 interface Props {
   sel: Selection
   mode: GalaxyMode
+  showcase?: boolean
   onPick: (patch: Partial<Selection>) => void
   onHover: (h: HoverInfo | null) => void
   /** 外部（台灣小地圖）滑過的縣市：對應行星亮起 */
@@ -36,8 +39,12 @@ interface Props {
 }
 
 const BG = '#000000'
+const SHOWCASE_BG = '#fdfbff'
 const SUN = '#ffd36b'
+const SHOWCASE_SUN = '#965246'
 const DIM_NORMAL = '#2c3866'
+const SHOWCASE_DIM = '#c8bfd1'
+const SHOWCASE_SUN_SCALE = 1.85
 /** 發光與實心核心的尺寸比例（2026-12-07 依意見縮成原本 2 成，避免刺眼） */
 const GLOW = 0.2
 
@@ -84,22 +91,32 @@ function getShared() {
 }
 
 const GCOL: Record<Health, string> = { normal: HC.normal, warn: HC.warn, alert: HC.alert, off: HC.off, none: HC.none }
-const nodeColor = (n: GNode, alarm: boolean) => {
-  if (n.style === 'sun') return SUN
-  if (alarm && !n.alarm) return n.health === 'none' ? '#2a2f3d' : DIM_NORMAL
-  return GCOL[n.health]
+const nodeColor = (n: GNode, alarm: boolean, showcase: boolean) => {
+  if (n.style === 'sun') return showcase ? SHOWCASE_SUN : SUN
+  if (alarm && !n.alarm) return showcase ? SHOWCASE_DIM : n.health === 'none' ? '#2a2f3d' : DIM_NORMAL
+  return (showcase ? SHOWCASE_COLORS : GCOL)[n.health]
 }
 
 /* ---------- 場景內容 ---------- */
-interface Built { group: THREE.Group; anim: ((t: number) => void)[]; nodes: GNode[] }
+interface Built {
+  group: THREE.Group
+  anim: ((t: number) => void)[]
+  nodes: GNode[]
+  outwardLabels: { object: CSS2DObject; radius: number; origin?: THREE.Vector3 }[]
+}
 
-function buildContent(sc0: GScene, alarm: boolean): Built {
+function buildContent(sc0: GScene, alarm: boolean, showcase: boolean, onPick: (node: GNode) => void): Built {
   const S = getShared()
+  const palette = showcase ? SHOWCASE_COLORS : GCOL
+  const paper = new THREE.Color(SHOWCASE_BG)
+  const blending = showcase ? THREE.NormalBlending : THREE.AdditiveBlending
   // 幾乎淡出的節點直接不畫（聚焦時才不會被前景的其他風鈴擋住）
   const keep = new Set(sc0.nodes.filter((n) => n.vis >= 0.1).map((n) => n.id))
   const sc: GScene = { ...sc0, nodes: sc0.nodes.filter((n) => keep.has(n.id)), links: sc0.links.filter((l) => keep.has(l.a) && keep.has(l.b) && l.vis >= 0.06) }
   const group = new THREE.Group()
   const anim: Built['anim'] = []
+  const outwardLabels: Built['outwardLabels'] = []
+  const origin = new THREE.Vector3(...sc.focus)
   const byId = new Map(sc.nodes.map((n) => [n.id, n]))
   const tmpC = new THREE.Color()
 
@@ -108,7 +125,7 @@ function buildContent(sc0: GScene, alarm: boolean): Built {
     const pts: THREE.Vector3[] = []
     for (let i = 0; i <= 160; i++) { const a = (i / 160) * Math.PI * 2; const c = r.c ?? [0, 0, 0]; pts.push(new THREE.Vector3(c[0] + Math.cos(a) * r.r, r.y + (r.c ? c[1] : 0), c[2] + Math.sin(a) * r.r)) }
     const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),
-      new THREE.LineBasicMaterial({ color: '#7d8cc9', transparent: true, opacity: 0.32 * r.vis, depthWrite: false }))
+      new THREE.LineBasicMaterial({ color: showcase ? '#a899b7' : '#7d8cc9', transparent: true, opacity: 0.32 * r.vis, depthWrite: false }))
     group.add(line)
     if (r.label) group.add(label(r.label, 'ring', [0, r.y + 1.2, r.r], r.vis))
   }
@@ -123,11 +140,18 @@ function buildContent(sc0: GScene, alarm: boolean): Built {
   for (const l of sc.links) {
     const A = byId.get(l.a), B = byId.get(l.b)
     if (!A || !B) continue
-    const ca = new THREE.Color(alarm && !A.alarm ? DIM_NORMAL : A.style === 'sun' ? '#8a7bff' : GCOL[A.health]).multiplyScalar(0.55 * l.vis)
-    const cb = new THREE.Color(nodeColor(B, alarm)).multiplyScalar(0.75 * l.vis)
-    if (alarm && B.alarm) cb.set(GCOL[B.health]).multiplyScalar(0.9)
+    const ca = new THREE.Color(alarm && !A.alarm ? (showcase ? SHOWCASE_DIM : DIM_NORMAL) : A.style === 'sun' ? (showcase ? '#bb7b86' : '#8a7bff') : palette[A.health])
+    const cb = new THREE.Color(nodeColor(B, alarm, showcase))
+    if (showcase) {
+      ca.lerp(paper, 1 - 0.53 * l.vis)
+      cb.lerp(paper, 1 - 0.7 * l.vis)
+    } else {
+      ca.multiplyScalar(0.55 * l.vis)
+      cb.multiplyScalar(0.75 * l.vis)
+      if (alarm && B.alarm) cb.set(palette[B.health]).multiplyScalar(0.9)
+    }
     const pa = new THREE.Vector3(...A.p), pb = new THREE.Vector3(...B.p)
-    if (!l.curve) { pushSeg(pa, pb, ca, cb, !!l.hot); continue }
+    if (showcase || !l.curve) { pushSeg(pa, pb, ca, cb, !!l.hot); continue }
     // 風鈴：先垂直往下、中段外擴、末端再收回
     const dy = pa.y - pb.y
     const c1 = new THREE.Vector3(pa.x, pa.y - dy * 0.4, pa.z)
@@ -141,34 +165,38 @@ function buildContent(sc0: GScene, alarm: boolean): Built {
   if (lp.length) {
     const g = new THREE.BufferGeometry()
     g.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(lc, 3))
-    group.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false })))
+    group.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, blending, depthWrite: false })))
   }
   if (hp.length) {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(hp, 3))
-    const m = new THREE.LineBasicMaterial({ color: '#bfe6ff', transparent: true, opacity: 1, blending: THREE.AdditiveBlending, depthWrite: false })
+    const m = new THREE.LineBasicMaterial({ color: showcase ? '#755285' : '#bfe6ff', transparent: true, opacity: 1, blending, depthWrite: false })
     group.add(new THREE.LineSegments(g, m))
-    anim.push((t) => { m.opacity = 0.65 + 0.35 * Math.sin(t * 4) })
+    anim.push((t) => { m.opacity = showcase ? 0.83 + 0.14 * Math.sin(t * 4) : 0.65 + 0.35 * Math.sin(t * 4) })
   }
 
   // 節點
   const small = sc.nodes.filter((n) => (n.style === 'ball' || n.style === 'dot') && n.r > 0.05)
   if (small.length) {
-    const mat = new THREE.MeshLambertMaterial({ emissive: '#0a1030' })
+    const mat = new THREE.MeshLambertMaterial({ emissive: showcase ? '#000000' : '#0a1030' })
     const im = new THREE.InstancedMesh(S.sphere, mat, small.length)
     im.userData.sharedGeo = true
     const m4 = new THREE.Matrix4()
     small.forEach((n, i) => {
       m4.makeScale(n.r, n.r, n.r).setPosition(...n.p)
       im.setMatrixAt(i, m4)
-      tmpC.set(nodeColor(n, alarm)).multiplyScalar(0.25 + 0.95 * n.vis)
+      tmpC.set(nodeColor(n, alarm, showcase))
+      if (showcase) tmpC.lerp(paper, 0.8 * (1 - n.vis))
+      else tmpC.multiplyScalar(0.25 + 0.95 * n.vis)
       im.setColorAt(i, tmpC)
     })
     group.add(im)
   }
   for (const n of sc.nodes) {
-    const col = nodeColor(n, alarm)
+    const col = nodeColor(n, alarm, showcase)
     const pos = new THREE.Vector3(...n.p)
-    if (n.style === 'sun') {
+    if (showcase) {
+      group.add(showcaseOrb(n, S, anim, col))
+    } else if (n.style === 'sun') {
       const g = new THREE.Group(); g.position.copy(pos)
       const core = new THREE.Mesh(S.sphere, new THREE.MeshBasicMaterial({ color: '#fff4c4' })); core.scale.setScalar(n.r * GLOW); g.add(core)
       const shell = new THREE.LineSegments(S.globe, new THREE.LineBasicMaterial({ color: '#ffae2b', transparent: true, opacity: 0.85 }))
@@ -203,33 +231,108 @@ function buildContent(sc0: GScene, alarm: boolean): Built {
       const sp = 0.15 + (n.r % 1) * 0.2
       anim.push((t) => { lines.rotation.y = t * sp })
       group.add(g)
-    } else if (n.health !== 'normal' && n.health !== 'none' && n.vis > 0.3 && !(alarm && !n.alarm)) {
+    } else if (!showcase && n.health !== 'normal' && n.health !== 'none' && n.vis > 0.3 && !(alarm && !n.alarm)) {
       // 問題的小節點加一點光，背景裡也看得到
       const s = sprite(S.glow, col, n.r * 3.2 * GLOW, 0.35 * n.vis); s.position.copy(pos); group.add(s)
     }
-    if (n.alarm) {
-      const s = sprite(S.ring, GCOL[n.health], n.r * 3.4 + 1.2, 1); s.position.copy(pos); group.add(s)
+    if (n.alarm && !showcase) {
+      const s = sprite(S.ring, palette[n.health], n.r * 3.4 + 1.2, 1, blending); s.position.copy(pos); group.add(s)
       const ph = (n.p[0] * 7) % 6
       anim.push((t) => { (s.material as THREE.SpriteMaterial).opacity = 0.55 + 0.45 * Math.sin(t * 3 + ph) })
     }
-    if (n.focus) {
-      const s = sprite(S.ring, '#e0f4ff', n.r * 2.6 + 1, 0.7); s.position.copy(pos); group.add(s)
+    if (n.focus && !showcase) {
+      const focusColor = '#e0f4ff'
       const base = n.r * 2.6 + 1
+      const s = sprite(S.ring, focusColor, base, 0.7, blending); s.position.copy(pos); group.add(s)
       anim.push((t) => { const k = (t * 0.8) % 1; s.scale.setScalar(base * (1 + k * 0.8)); (s.material as THREE.SpriteMaterial).opacity = 0.7 * (1 - k) })
-      const s2 = sprite(S.ring, '#e0f4ff', base, 0.55); s2.position.copy(pos); group.add(s2)
+      const s2 = sprite(S.ring, focusColor, base, 0.55, blending); s2.position.copy(pos); group.add(s2)
     }
-    if (n.label3d && n.vis > 0.3) group.add(label(n.label, n.label3d, [n.p[0], n.p[1] + n.r * (n.style === 'sun' ? 1.9 : 1.25) + 0.6, n.p[2]], n.vis, n.health !== 'normal' && n.health !== 'none' && n.style !== 'sun' ? GCOL[n.health] : undefined))
+    if (n.label3d && n.vis > 0.3) {
+      const offset = n.style === 'sun' ? 1.9 : 1.25
+      const labelColor = n.health !== 'normal' && n.health !== 'none' && n.style !== 'sun' ? palette[n.health] : undefined
+      const pickLabel = showcase && n.pick ? () => onPick(n) : undefined
+      const object = label(n.label, n.label3d, showcase ? n.p : [n.p[0], n.p[1] + n.r * offset + 0.6, n.p[2]], n.vis, labelColor, pickLabel)
+      group.add(object)
+      if (showcase) {
+        const center = n.style === 'sun'
+        outwardLabels.push({ object, radius: n.r * (center ? SHOWCASE_SUN_SCALE : 1), origin: center ? undefined : origin })
+        if (n.focus) object.element.classList.add('gx-focused')
+      }
+    }
   }
-  return { group, anim, nodes: sc.nodes }
+  return { group, anim, nodes: sc.nodes, outwardLabels }
 }
 
-function sprite(tex: THREE.Texture, color: string, size: number, opacity: number) {
-  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }))
+function showcaseOrb(n: GNode, shared: ReturnType<typeof getShared>, anim: Built['anim'], color: string) {
+  const g = new THREE.Group()
+  g.position.set(...n.p)
+  const center = n.style === 'sun'
+  const light = center ? 0.46 : (n.focus || n.alarm ? 0.64 : 0.43) * n.vis
+  const glow = sprite(shared.glow, center ? '#ef9ca9' : color, n.r * (center ? 8.6 : 4.6), light, THREE.NormalBlending)
+  g.add(glow)
+  if (center) {
+    const warmGlow = sprite(shared.glow, '#f6a786', n.r * 5.8, 0.48, THREE.NormalBlending)
+    warmGlow.position.y = -0.4 * n.r
+    g.add(warmGlow)
+  }
+
+  // View-space shading keeps the cream core and warm rim visible from every angle.
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      center: { value: center },
+      tint: { value: new THREE.Color(color).convertLinearToSRGB() },
+      strength: { value: n.vis },
+    },
+    vertexShader: `
+      varying vec3 surfaceNormal;
+      varying vec3 toCamera;
+      void main() {
+        vec4 view = modelViewMatrix * vec4(position, 1.0);
+        surfaceNormal = normalize(normalMatrix * normal);
+        toCamera = -view.xyz;
+        gl_Position = projectionMatrix * view;
+      }
+    `,
+    fragmentShader: `
+      uniform bool center;
+      uniform vec3 tint;
+      uniform float strength;
+      varying vec3 surfaceNormal;
+      varying vec3 toCamera;
+      void main() {
+        vec3 n = normalize(surfaceNormal);
+        float facing = max(0.0, dot(n, normalize(toCamera)));
+        float radius = sqrt(max(0.0, 1.0 - facing * facing));
+        float warmth = smoothstep(-0.22, 0.84, -n.y + 0.12 * n.x);
+        vec3 color = center
+          ? mix(vec3(0.83, 0.72, 0.87), vec3(0.99, 0.59, 0.39), warmth)
+          : mix(vec3(0.99, 0.98, 0.997), tint, (0.42 + warmth * 0.24 + radius * 0.07) * strength);
+        color = mix(color, vec3(1.0, 0.90, 0.79), 0.63 * (1.0 - smoothstep(0.15, 0.92, radius)));
+        color = mix(color, vec3(1.0, 0.993, 0.968), 1.0 - smoothstep(0.14, 0.44, radius));
+        float rim = smoothstep(0.89, 0.995, radius);
+        color = mix(color, vec3(1.0, 0.94, 0.89), rim * (0.30 + 0.66 * max(n.y, 0.0)));
+        gl_FragColor = vec4(color, 1.0);
+      }
+    `,
+  })
+  const orb = new THREE.Mesh(shared.sphere, material)
+  orb.scale.setScalar(n.r * (center ? SHOWCASE_SUN_SCALE : 1))
+  g.add(orb)
+  if (center || n.alarm) anim.push((t) => { glow.material.opacity = light + 0.06 * Math.sin(t * 1.35) })
+  return g
+}
+
+function sprite(tex: THREE.Texture, color: string, size: number, opacity: number, blending: THREE.Blending = THREE.AdditiveBlending) {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, color, transparent: true, opacity, blending, depthWrite: false }))
   s.scale.setScalar(size)
   return s
 }
-function label(text: string, size: 'lg' | 'md' | 'sm' | 'ring', p: V3, vis: number, color?: string) {
-  const el = document.createElement('div')
+function label(text: string, size: 'lg' | 'md' | 'sm' | 'ring', p: V3, vis: number, color?: string, onClick?: () => void) {
+  const el = document.createElement(onClick ? 'button' : 'div')
+  if (onClick) {
+    el.setAttribute('type', 'button')
+    el.addEventListener('click', onClick)
+  }
   el.className = 'gx-label gx-' + size
   el.textContent = text
   el.style.opacity = String(Math.min(1, 0.35 + vis))
@@ -243,7 +346,8 @@ function disposeGroup(g: THREE.Object3D) {
   g.traverse((o) => {
     if (o instanceof CSS2DObject) o.element.remove()
     const anyO = o as THREE.Mesh
-    if (anyO.geometry && !Object.values(getShared()).includes(anyO.geometry as never)) anyO.geometry.dispose()
+    if (o instanceof THREE.InstancedMesh) o.dispose()
+    if (anyO.geometry && !(o instanceof THREE.Sprite) && !Object.values(getShared()).includes(anyO.geometry as never)) anyO.geometry.dispose()
     const m = anyO.material as THREE.Material | THREE.Material[] | undefined
     if (m) (Array.isArray(m) ? m : [m]).forEach((x) => x.dispose())
   })
@@ -251,42 +355,45 @@ function disposeGroup(g: THREE.Object3D) {
 
 /* ---------- 鏡頭預設方向 ---------- */
 const VIEW_DIR: Record<GalaxyMode, V3> = { panorama: [0, 0.5, 1], alarm: [0, 0.62, 1], explore: [0, 0.3, 1], top: [0, 1, 0.02] }
+const ORB_VIEW_DIR: Record<GalaxyMode, V3> = { panorama: [0, 1.5, 0.66], alarm: [0, 1.5, 0.66], explore: [0, 0.8, 1], top: VIEW_DIR.top }
 
-export function Galaxy3D({ sel, mode, onPick, onHover, hoverCity }: Props) {
+export function Galaxy3D({ sel, mode, showcase = false, onPick, onHover, hoverCity }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const eng = useRef<Engine | null>(null)
+  const palette = showcase ? SHOWCASE_COLORS : GCOL
+  const direction = (showcase ? ORB_VIEW_DIR : VIEW_DIR)[mode]
   const [page, setPage] = useState(0)
-  const [spin, setSpin] = useState(true)
+  const [spin, setSpin] = useState(() => !showcase || !window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   useEffect(() => setPage(0), [sel.dcuId])
 
-  const scene = useMemo(() => (mode === 'explore' || mode === 'top' ? buildExplore(sel, page) : buildPanorama(sel, mode === 'alarm')),
-    [mode, sel, page])
+  const scene = useMemo(() => showcase ? buildOrbScene(sel, page, mode === 'alarm')
+    : mode === 'explore' || mode === 'top' ? buildExplore(sel, page) : buildPanorama(sel, mode === 'alarm'), [mode, sel, page, showcase])
 
-  // 初始化 three（只做一次）
+  // 原版與 2.0 分別配置渲染器。
   useEffect(() => {
-    const e = createEngine(wrapRef.current!)
+    const e = createEngine(wrapRef.current!, showcase)
     eng.current = e
     return () => { e.destroy(); eng.current = null }
-  }, [])
+  }, [showcase])
 
   // 互動回呼用最新的 props
   const cb = useRef({ onPick, onHover }); cb.current = { onPick, onHover }
-  useEffect(() => { if (eng.current) eng.current.handlers = { pick: (n) => n.pick && cb.current.onPick(n.pick), hover: (h) => cb.current.onHover(h) } }, [])
+  useEffect(() => { if (eng.current) eng.current.handlers = { pick: (n) => n.pick && cb.current.onPick(n.pick), hover: (h) => cb.current.onHover(h) } }, [showcase])
 
   // 場景重建＋鏡頭移動
   const lastMode = useRef<GalaxyMode | null>(null)
   useEffect(() => {
     const e = eng.current; if (!e) return
-    e.setContent(buildContent(scene, mode === 'alarm'))
+    e.setContent(buildContent(scene, mode === 'alarm', showcase, e.handlers.pick))
     const resetDir = lastMode.current !== mode
     lastMode.current = mode
-    e.flyTo(scene.focus, scene.dist * (mode === 'top' ? 1.15 : 1), resetDir ? VIEW_DIR[mode] : mode !== 'top' && scene.dir ? scene.dir : null)
-  }, [scene, mode])
+    e.flyTo(scene.focus, scene.dist * (mode === 'top' ? 1.15 : 1), resetDir ? direction : mode !== 'top' && scene.dir ? scene.dir : null)
+  }, [scene, mode, showcase, direction])
   useEffect(() => {
     const n = hoverCity ? scene.nodes.find((x) => x.id === 'c:' + hoverCity && x.vis >= 0.1) : undefined
     eng.current?.setHighlight(n ? n.p : null, n ? n.r : 0)
-  }, [hoverCity, scene])
-  useEffect(() => { if (eng.current) eng.current.controls.autoRotate = spin && mode !== 'top' && !sel.district && !sel.dcuId }, [spin, mode, sel.district, sel.dcuId])
+  }, [hoverCity, scene, showcase])
+  useEffect(() => { if (eng.current) eng.current.controls.autoRotate = spin && mode !== 'top' && !sel.district && !sel.dcuId }, [spin, mode, sel.district, sel.dcuId, showcase])
 
   const alarmItems = useMemo(() => {
     if (mode !== 'alarm') return []
@@ -295,17 +402,17 @@ export function Galaxy3D({ sel, mode, onPick, onHover, hoverCity }: Props) {
   }, [scene, mode])
 
   return (
-    <div className="absolute inset-0 overflow-hidden rounded-lg" style={{ background: BG }}>
+    <div data-search-stage className={`absolute inset-0 overflow-hidden rounded-lg${showcase ? ' gx-showcase' : ''}`} style={{ background: showcase ? 'radial-gradient(ellipse at 50% 48%, #faf5fc 0%, #ffffff 74%)' : BG }}>
       <style>{LABEL_CSS}</style>
       <div ref={wrapRef} className="absolute inset-0" />
 
       <SearchBox onPick={onPick} />
 
       {mode === 'alarm' && alarmItems.length > 0 && (
-        <div className="absolute left-1/2 -translate-x-1/2 top-[58px] flex flex-wrap justify-center gap-x-3 gap-y-2 px-4 py-2 rounded-md max-w-[72%]" style={{ background: 'rgba(10,6,16,.78)', border: '1px solid rgba(255,79,163,.35)' }}>
+        <div className="absolute left-1/2 -translate-x-1/2 top-[58px] flex flex-wrap justify-center gap-x-3 gap-y-2 px-4 py-2 rounded-md max-w-[72%]" style={{ background: showcase ? CC.tip : 'rgba(10,6,16,.78)', border: showcase ? `1px solid ${CC.lineMid}` : '1px solid rgba(255,79,163,.35)' }}>
           {alarmItems.map((n) => (
             <button key={n.id} onClick={() => n.pick && onPick(n.pick)} className="flex flex-col items-center gap-1 shrink-0 min-w-[46px]" title={n.info.join('\n')}>
-              <i className="w-3 h-3 rounded-full cc-blink" style={{ background: GCOL[n.health], boxShadow: `0 0 10px ${GCOL[n.health]}` }} />
+              <i className="w-3 h-3 rounded-full cc-blink" style={{ background: palette[n.health], boxShadow: `0 0 10px ${palette[n.health]}${showcase ? '48' : ''}` }} />
               <span className="text-[10.5px] whitespace-nowrap" style={{ color: CC.text }}>{n.kind === 'office' ? `${n.id.split(':')[1].slice(0, 2)}・${n.label}` : n.label}</span>
             </button>
           ))}
@@ -313,7 +420,7 @@ export function Galaxy3D({ sel, mode, onPick, onHover, hoverCity }: Props) {
       )}
 
       {scene.pager && (
-        <div className="absolute right-3 top-3 flex items-center gap-2 h-9 px-3 rounded-md text-[12px]" style={{ background: 'rgba(4,10,23,.85)', border: `1px solid ${CC.line}` }}>
+        <div className="absolute right-[56px] top-3 flex items-center gap-2 h-9 px-3 rounded-md text-[12px]" style={{ background: showcase ? CC.tip : 'rgba(4,10,23,.85)', border: `1px solid ${CC.line}` }}>
           <span style={{ color: CC.sub }}>收容電表</span>
           <button disabled={scene.pager.page <= 0} onClick={() => setPage(scene.pager!.page - 1)} className="disabled:opacity-30"><ChevronLeft size={15} /></button>
           <span className="cc-num"><b>{scene.pager.page + 1}</b> / {scene.pager.pages}</span>
@@ -322,18 +429,18 @@ export function Galaxy3D({ sel, mode, onPick, onHover, hoverCity }: Props) {
         </div>
       )}
 
-      <div className="absolute right-3 flex flex-col gap-1.5" style={{ top: scene.pager ? 52 : 12 }}>
-        <IconBtn on={spin} onClick={() => setSpin((s) => !s)} title={spin ? '停止自轉' : '自動旋轉'}><RotateCw size={15} /></IconBtn>
-        <IconBtn onClick={() => eng.current?.flyTo(scene.focus, scene.dist * (mode === 'top' ? 1.15 : 1), VIEW_DIR[mode])} title="回到預設視角"><Crosshair size={15} /></IconBtn>
+      <div className="absolute right-3 top-[56px] flex flex-col gap-1.5">
+        <IconBtn showcase={showcase} on={spin} onClick={() => setSpin((s) => !s)} title={spin ? '停止自轉' : '自動旋轉'}><RotateCw size={15} /></IconBtn>
+        <IconBtn showcase={showcase} onClick={() => eng.current?.flyTo(scene.focus, scene.dist * (mode === 'top' ? 1.15 : 1), direction)} title="回到預設視角"><Crosshair size={15} /></IconBtn>
       </div>
     </div>
   )
 }
 
-function IconBtn({ on, onClick, title, children }: { on?: boolean; onClick: () => void; title: string; children: React.ReactNode }) {
+function IconBtn({ showcase, on, onClick, title, children }: { showcase: boolean; on?: boolean; onClick: () => void; title: string; children: React.ReactNode }) {
   return (
     <button onClick={onClick} title={title} className="h-8 w-8 grid place-items-center rounded-md"
-      style={{ background: on ? 'rgba(56,189,248,.22)' : 'rgba(4,10,23,.85)', border: `1px solid ${on ? CC.lineStrong : CC.line}`, color: on ? '#fff' : CC.sub }}>
+      style={{ background: on ? (showcase ? CC.fillOn : 'rgba(56,189,248,.22)') : showcase ? CC.tip : 'rgba(4,10,23,.85)', border: `1px solid ${on ? CC.lineStrong : CC.line}`, color: on ? CC.hi : CC.sub }}>
       {children}
     </button>
   )
@@ -341,9 +448,15 @@ function IconBtn({ on, onClick, title, children }: { on?: boolean; onClick: () =
 
 /* ---------- 查詢 ---------- */
 interface Hit { key: string; kind: string; text: string; sub: string; pick: Partial<Selection> }
-export function SearchBox({ onPick, className = 'absolute left-3 top-3 w-[260px]' }: { onPick: (p: Partial<Selection>) => void; className?: string }) {
+export function SearchBox({ onPick, className = 'absolute right-3 top-3' }: { onPick: (p: Partial<Selection>) => void; className?: string }) {
   const [q, setQ] = useState('')
-  const [open, setOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [typing, setTyping] = useState(false)
+  const [highlight, setHighlight] = useState<number | null>(null)
+  const root = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLInputElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const resultsId = useId()
   const hits = useMemo((): Hit[] => {
     const s = q.trim().toLowerCase()
     if (!s) return []
@@ -383,23 +496,75 @@ export function SearchBox({ onPick, className = 'absolute left-3 top-3 w-[260px]
     }
     return out.slice(0, 14)
   }, [q])
+  const showResults = expanded && typing && q.trim().length > 0
+  const close = (restoreFocus: boolean) => {
+    setQ('')
+    setTyping(false)
+    setExpanded(false)
+    setHighlight(null)
+    if (restoreFocus) trigger.current?.focus()
+  }
+  const choose = (hit: Hit) => { onPick(hit.pick); close(true) }
+
+  useLayoutEffect(() => {
+    const el = root.current
+    const stage = el?.closest('[data-search-stage]')
+    if (!el || !stage) return
+    const measure = () => {
+      const available = el.getBoundingClientRect().right - stage.getBoundingClientRect().left - 10
+      el.style.setProperty('--cc-search-width', `${Math.max(36, Math.min(274, available))}px`)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [expanded])
+  useLayoutEffect(() => { if (expanded) field.current?.focus() }, [expanded])
+
   return (
-    <div className={className}>
-      <div className="flex items-center gap-2 h-9 px-3 rounded-md" style={{ background: CC.tip, border: `1px solid ${CC.line}` }}>
-        <Search size={14} style={{ color: CC.accent }} />
-        <input value={q} onChange={(e) => { setQ(e.target.value); setOpen(true) }} onFocus={() => setOpen(true)} onBlur={() => setTimeout(() => setOpen(false), 150)}
-          onKeyDown={(e) => { if (e.key === 'Enter' && hits[0]) { onPick(hits[0].pick); setOpen(false) } }}
-          placeholder="查詢縣市、區處、行政區、DCU、電表" className="flex-1 min-w-0 bg-transparent outline-none text-[12.5px]" style={{ color: CC.text }} />
+    <div ref={root} className={`cc-search ${className}`} data-expanded={expanded} onBlur={(event) => {
+      if (event.relatedTarget && event.currentTarget.contains(event.relatedTarget)) return
+      setTyping(false)
+      setHighlight(null)
+      if (!q.trim()) setExpanded(false)
+    }}>
+      <div className="cc-search-field">
+        <input ref={field} disabled={!expanded} role="combobox" aria-label="查詢縣市、區處、行政區、DCU、電表"
+          aria-autocomplete="list" aria-expanded={showResults} aria-controls={showResults ? resultsId : undefined}
+          aria-activedescendant={showResults && highlight !== null && hits[highlight] ? `${resultsId}-${highlight}` : undefined}
+          value={q} onChange={(e) => { setQ(e.target.value); setHighlight(null) }} onFocus={() => setTyping(true)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Escape') { e.preventDefault(); close(true); return }
+            if (e.key === 'Enter' && hits.length) { e.preventDefault(); choose(hits[highlight ?? 0]); return }
+            if (!hits.length || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return
+            e.preventDefault()
+            const next = highlight === null ? (e.key === 'ArrowDown' ? 0 : hits.length - 1)
+              : (highlight + (e.key === 'ArrowDown' ? 1 : -1) + hits.length) % hits.length
+            setHighlight(next)
+            document.getElementById(`${resultsId}-${next}`)?.scrollIntoView({ block: 'nearest' })
+          }}
+          placeholder="查詢縣市、區處、行政區、DCU、電表" />
+        <button ref={trigger} type="button" className="cc-search-button" aria-label={expanded ? '關閉搜尋' : '開啟搜尋'}
+          title={expanded ? '關閉搜尋' : '開啟搜尋'} aria-expanded={expanded} tabIndex={expanded ? -1 : 0}
+          onClick={() => expanded ? close(true) : setExpanded(true)}><Search size={16} aria-hidden="true" /></button>
       </div>
-      {open && hits.length > 0 && (
-        <div className="mt-1 rounded-md py-1 cc-scroll max-h-[320px] overflow-y-auto" style={{ background: CC.tip, border: `1px solid ${CC.line}` }}>
-          {hits.map((h) => (
-            <button key={h.key} onMouseDown={(e) => e.preventDefault()} onClick={() => { onPick(h.pick); setOpen(false) }} className="w-full flex items-center gap-2 px-3 h-8 text-left text-[12.5px] hover:bg-sky-400/10">
-              <span className="text-[10.5px] w-10 shrink-0" style={{ color: CC.accent }}>{h.kind}</span>
-              <span className="truncate whitespace-nowrap">{h.text}</span>
-              <span className="ml-auto text-[11px] truncate whitespace-nowrap" style={{ color: CC.sub }}>{h.sub}</span>
-            </button>
-          ))}
+      {showResults && (
+        <div id={resultsId} role="listbox" aria-label="搜尋結果" className="cc-search-results cc-menu-popover cc-scroll">
+          {hits.length === 0 ? <p className="px-2.5 py-2 text-xs" style={{ color: CC.sub }}>找不到符合的項目</p> : (
+            <SlidingMenu className="cc-slider-list" hoverOnly>
+              {hits.map((h, index) => (
+                <button key={h.key} id={`${resultsId}-${index}`} type="button" role="option" tabIndex={-1}
+                  data-menu-item="" data-menu-current={index === highlight} aria-selected={index === highlight}
+                  onMouseDown={(e) => e.preventDefault()} onClick={() => choose(h)}
+                  className="flex items-center gap-2 px-3 text-left text-[12.5px]">
+                  <span className="cc-menu-meta text-[10.5px] w-9 shrink-0">{h.kind}</span>
+                  <span className="truncate whitespace-nowrap">{h.text}</span>
+                  <span className="cc-menu-meta ml-auto text-[11px] truncate whitespace-nowrap">{h.sub}</span>
+                </button>
+              ))}
+            </SlidingMenu>
+          )}
         </div>
       )}
     </div>
@@ -412,6 +577,13 @@ const LABEL_CSS = `
 .gx-md { font-size: 12px; font-weight: 500; }
 .gx-sm { font-size: 10.5px; color: #b8c6ec; }
 .gx-ring { font-size: 10.5px; color: #8796c9; letter-spacing: 1px; }
+.gx-showcase .gx-label { color: #372c43; text-shadow: 0 0 4px #fff, 0 0 2px #fff; }
+.gx-showcase button.gx-label { pointer-events: auto; }
+.gx-showcase button.gx-label:hover, .gx-showcase button.gx-label:focus-visible { text-decoration: underline; }
+.gx-showcase .gx-lg { color: #663a58; }
+.gx-showcase .gx-md { font-weight: 600; }
+.gx-showcase .gx-ring { color: #65576f; }
+.gx-showcase .gx-focused { font-weight: 700; padding: 2px 5px; border-radius: 4px; background: #f0e7f6; }
 `
 
 /* =====================================================================
@@ -426,25 +598,29 @@ interface Engine {
   destroy: () => void
 }
 
-function createEngine(host: HTMLDivElement): Engine {
-  const renderer = new THREE.WebGLRenderer({ antialias: true })
+function createEngine(host: HTMLDivElement, showcase: boolean): Engine {
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: showcase })
+  const reducedMotion = showcase && window.matchMedia('(prefers-reduced-motion: reduce)').matches
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-  renderer.setClearColor(BG)
+  renderer.setClearColor(showcase ? SHOWCASE_BG : BG, showcase ? 0 : 1)
   host.appendChild(renderer.domElement)
   const labels = new CSS2DRenderer()
   Object.assign(labels.domElement.style, { position: 'absolute', inset: '0', pointerEvents: 'none' })
   host.appendChild(labels.domElement)
 
   const scene = new THREE.Scene()
-  scene.fog = new THREE.FogExp2(BG, 0.0021)
+  scene.fog = new THREE.FogExp2(showcase ? SHOWCASE_BG : BG, showcase ? 0.0009 : 0.0021)
   const camera = new THREE.PerspectiveCamera(45, 1, 0.5, 3000)
+  const labelSize = new THREE.Vector2()
+  const positionLabel = createOutwardLabelLayout(camera, labelSize)
   camera.position.set(0, 120, 240)
-  scene.add(new THREE.AmbientLight('#7f8cff', 1.1))
-  const sunLight = new THREE.PointLight('#ffe0a0', 3, 0, 0); scene.add(sunLight)
-  const fill = new THREE.DirectionalLight('#6d8bff', 1.2); fill.position.set(-1, 2, 1.5); scene.add(fill)
+  scene.add(new THREE.AmbientLight(showcase ? '#f4eaf5' : '#7f8cff', showcase ? 1.35 : 1.1))
+  const sunLight = new THREE.PointLight('#ffe0a0', 3, 0, 0)
+  if (!showcase) scene.add(sunLight)
+  const fill = new THREE.DirectionalLight(showcase ? '#fff1e7' : '#6d8bff', 1.2); fill.position.set(-1, 2, 1.5); scene.add(fill)
 
   // 背景星塵
-  {
+  if (!showcase) {
     const r = Math.random, pts: number[] = []
     for (let i = 0; i < 1800; i++) { const v = new THREE.Vector3(r() - 0.5, r() - 0.5, r() - 0.5).normalize().multiplyScalar(500 + r() * 700); pts.push(v.x, v.y, v.z) }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3))
@@ -453,27 +629,31 @@ function createEngine(host: HTMLDivElement): Engine {
 
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true; controls.dampingFactor = 0.08
-  controls.autoRotate = true; controls.autoRotateSpeed = 0.35
+  controls.autoRotate = !reducedMotion; controls.autoRotateSpeed = showcase ? 0.23 : 0.35
   controls.minDistance = 8; controls.maxDistance = 700
 
-  const composer = new EffectComposer(renderer)
-  composer.addPass(new RenderPass(scene, camera))
-  const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.62, 0.5, 0.28)
-  composer.addPass(bloom)
-  composer.addPass(new OutputPass())
+  const composer = showcase ? null : new EffectComposer(renderer)
+  if (composer) {
+    composer.addPass(new RenderPass(scene, camera))
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.62, 0.5, 0.28))
+    composer.addPass(new OutputPass())
+  }
 
   let content: Built | null = null
   // 外部指定的高亮環（台灣小地圖滑過時）
   const S0 = getShared()
   const hl = new THREE.Group(); hl.visible = false; scene.add(hl)
-  const hlRing = sprite(S0.ring, '#ffffff', 1, 1), hlGlow = sprite(S0.glow, '#9fd0ff', 1, 0.8)
+  const blending = showcase ? THREE.NormalBlending : THREE.AdditiveBlending
+  const hlRing = sprite(S0.ring, showcase ? '#6b4da0' : '#ffffff', 1, 1, blending)
+  const hlGlow = sprite(S0.glow, showcase ? '#bca5df' : '#9fd0ff', 1, 0.8, blending)
   hl.add(hlGlow, hlRing)
   let hlR = 1
   let tween: { t0: number; fromT: THREE.Vector3; toT: THREE.Vector3; fromP: THREE.Vector3; toP: THREE.Vector3 } | null = null
 
   const resize = () => {
     const w = host.clientWidth || 1, h = host.clientHeight || 1
-    renderer.setSize(w, h); composer.setSize(w, h); labels.setSize(w, h); bloom.resolution.set(w, h)
+    renderer.setSize(w, h); composer?.setSize(w, h); labels.setSize(w, h)
+    labelSize.set(w, h)
     camera.aspect = w / h; camera.updateProjectionMatrix()
   }
   const ro = new ResizeObserver(resize); ro.observe(host); resize()
@@ -494,7 +674,8 @@ function createEngine(host: HTMLDivElement): Engine {
       v.project(camera)
       if (v.z > 1) continue
       const sx = (v.x + 1) / 2 * rect.width, sy = (1 - v.y) / 2 * rect.height
-      const rad = Math.max(7, (n.r * (n.style === 'sun' ? 1.3 : 1) * f) / d + 3)
+      const scale = n.style === 'sun' ? (showcase ? SHOWCASE_SUN_SCALE : 1.3) : 1
+      const rad = Math.max(7, (n.r * scale * f) / d + 3)
       const dd = Math.hypot(sx - x, sy - y)
       if (dd <= rad && dd / rad < bestScore) { bestScore = dd / rad; best = n }
     }
@@ -505,7 +686,7 @@ function createEngine(host: HTMLDivElement): Engine {
     const n = pickAt(e.clientX, e.clientY)
     hovered = n
     renderer.domElement.style.cursor = n?.pick ? 'pointer' : 'grab'
-    eng.handlers.hover(n ? { x: e.clientX, y: e.clientY, title: n.label, lines: n.info, color: n.style === 'sun' ? SUN : GCOL[n.health] } : null)
+    eng.handlers.hover(n ? { x: e.clientX, y: e.clientY, title: n.label, lines: n.info, color: nodeColor(n, false, showcase) } : null)
   }
   const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY } }
   const onUp = (e: PointerEvent) => {
@@ -522,7 +703,7 @@ function createEngine(host: HTMLDivElement): Engine {
   let raf = 0
   const loop = () => {
     raf = requestAnimationFrame(loop)
-    const t = clock.getElapsedTime()
+    const t = reducedMotion ? 0 : clock.getElapsedTime()
     if (tween) {
       const k = Math.min(1, (performance.now() - tween.t0) / 1100), e = 1 - Math.pow(1 - k, 3)
       controls.target.lerpVectors(tween.fromT, tween.toT, e)
@@ -532,7 +713,12 @@ function createEngine(host: HTMLDivElement): Engine {
     content?.anim.forEach((f) => f(t))
     if (hl.visible) { const k = (t * 1.2) % 1; hlRing.scale.setScalar(hlR * (2.6 + k * 1.6)); (hlRing.material as THREE.SpriteMaterial).opacity = 1 - k; hlGlow.scale.setScalar(hlR * 5 * GLOW) }
     controls.update()
-    composer.render()
+    if (content?.outwardLabels.length) {
+      camera.updateMatrixWorld()
+      for (const { object, radius, origin } of content.outwardLabels) positionLabel(object, object.position, radius, origin)
+    }
+    if (composer) composer.render()
+    else renderer.render(scene, camera)
     labels.render(scene, camera)
   }
   loop()
@@ -553,12 +739,21 @@ function createEngine(host: HTMLDivElement): Engine {
     flyTo(target, dist, dir) {
       const toT = new THREE.Vector3(...target)
       const d = dir ? new THREE.Vector3(...dir).normalize() : camera.position.clone().sub(controls.target).normalize()
-      tween = { t0: performance.now(), fromT: controls.target.clone(), toT, fromP: camera.position.clone(), toP: toT.clone().add(d.multiplyScalar(dist)) }
+      const fit = showcase ? Math.max(1, 1.07 / camera.aspect) : 1
+      const toP = toT.clone().add(d.multiplyScalar(Math.min(controls.maxDistance, dist * fit)))
+      if (reducedMotion) {
+        controls.target.copy(toT)
+        camera.position.copy(toP)
+      } else {
+        tween = { t0: performance.now(), fromT: controls.target.clone(), toT, fromP: camera.position.clone(), toP }
+      }
     },
     destroy() {
       cancelAnimationFrame(raf); ro.disconnect(); controls.dispose()
-      if (content) disposeGroup(content.group)
-      renderer.dispose(); composer.dispose()
+      disposeGroup(scene)
+      composer?.passes.forEach((pass) => pass.dispose())
+      composer?.dispose()
+      renderer.dispose()
       host.innerHTML = ''
     },
   }

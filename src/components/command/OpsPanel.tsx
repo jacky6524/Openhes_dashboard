@@ -1,20 +1,18 @@
 /**
- * 操作版右側面板（2026-12-07，參考 戰情室參考/參考.gif、參考02.gif 的右欄）：
- * 白底、無卡片框，由上而下：焦點名稱 → 環圈 KPI＋三個數字 → 台灣地圖（全台）或連線率趨勢（其他層）
- * → 頁籤表格（下層排行／斷線／歸屬錯誤）。電表焦點時多一段電表明細。
+ * 操作版的直式範圍指標與可展開的地圖、排行和告警。
  */
 import { useMemo, useState } from 'react'
 import { AlertTriangle, Unplug } from 'lucide-react'
 import { dcuById, meterById } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { meterHealth, officeLabel, type AlarmRow, type Health, type RankRow, type ScopeKpi, type Selection } from '@/data/commandCenter'
-import { CC } from './ccTheme'
-import { TIER } from './OpsTree'
+import { CC, RADIAL_COLORS } from './ccTheme'
 import { MiniTaiwanMap } from './MiniTaiwanMap'
+import { SlidingMenu } from './SlidingMenu'
 
-const BLUE = '#1890ff'
-const RED = '#ef4444'
-const AMBER = '#f59e0b'
+const BLUE = 'var(--ops-blue, #1890ff)'
+const RED = 'var(--ops-red, #ef4444)'
+const AMBER = 'var(--ops-amber, #f59e0b)'
 
 export type RankKind = 'city' | 'office' | 'district' | 'dcu' | 'meter'
 interface Props {
@@ -31,9 +29,55 @@ interface Props {
 
 export const meterLabel = (h: Health) => ({ normal: '連線', warn: '歸屬錯誤', alert: '異常', off: '斷線', none: '停用' })[h]
 
-export function OpsPanel({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, onMapHover, onMapPick }: Props) {
+function scopeTitle(sel: Selection) {
+  return sel.meterId ?? sel.dcuId ?? (sel.city ? `${sel.city}${sel.office ? '・' + officeLabel(sel.office).replace(/\(.*\)/, '') : ''}${sel.district ? '・' + sel.district : ''}` : '全台')
+}
+
+export function OpsScopeSummary({ sel, kpi }: Pick<Props, 'sel' | 'kpi'>) {
   const level = sel.meterId ? '電表' : sel.dcuId ? 'DCU' : sel.district ? '行政區' : sel.office ? '區處' : sel.city ? '縣市' : '全台'
-  const title = sel.meterId ?? sel.dcuId ?? (sel.city ? `${sel.city}${sel.office ? '・' + officeLabel(sel.office).replace(/\(.*\)/, '') : ''}${sel.district ? '・' + sel.district : ''}` : '全台')
+  const title = scopeTitle(sel)
+  const dcuStats = [
+    { label: 'DCU', value: kpi.dcuTotal.toLocaleString() },
+    { label: 'DCU 斷線', value: kpi.dcuOffline.toLocaleString(), warn: kpi.dcuOffline > 0 },
+    { label: 'DCU 連線率', value: `${kpi.dcuRate.toFixed(1)}%` },
+    { label: 'LP', value: `${kpi.lpRate.toFixed(1)}%` },
+  ]
+
+  return (
+    <section aria-label="目前範圍指標" className="cone-inline-summary">
+      <div className="cone-summary-heading">
+        <h2 className="text-[15px] font-bold truncate" title={title}>{title}</h2>
+        <span className="text-[11.5px] shrink-0" style={{ color: CC.sub }}>{level}層級</span>
+      </div>
+      <div className="cone-summary-meters">
+        <Donut total={kpi.meterTotal} on={kpi.meterTotal - kpi.meterOffline} />
+        <div className="cone-summary-meter-values">
+          <Stat color={BLUE} label="電表連線" value={kpi.meterRate.toFixed(1)} unit="%" />
+          <Stat color={RED} label="斷線電表" value={kpi.meterOffline.toLocaleString()} warn={kpi.meterOffline > 0} />
+          <Stat color={AMBER} label="歸屬錯誤" value={kpi.misassigned.toLocaleString()} />
+        </div>
+      </div>
+      <dl className="cone-summary-dcus" style={{ color: CC.sub }}>
+        {dcuStats.map(({ label, value, warn }) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd className="cc-num font-bold" style={{ color: warn ? RED : CC.text }}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  )
+}
+
+export function OpsPanel(props: Props) {
+  return (
+    <div className="cc-ops-panel flex flex-col min-h-0 px-4" style={{ background: CC.panel, color: CC.text }}>
+      <OpsPanelDetails {...props} title={scopeTitle(props.sel)} />
+    </div>
+  )
+}
+
+function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, onMapHover, onMapPick, title }: Props & { title: string }) {
   const off = alarms.filter((a) => a.kind === 'dcuOffline'), mis = alarms.filter((a) => a.kind === 'misassigned')
   const [tab, setTab] = useState(0)
   const tabs: { label: string; badge?: number }[] = [
@@ -41,71 +85,48 @@ export function OpsPanel({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
     { label: 'DCU 斷線', badge: off.length },
     { label: '歸屬錯誤', badge: mis.length },
   ]
-  const t = Math.min(tab, tabs.length - 1)
-
   return (
-    <div className="h-full flex flex-col min-h-0 px-4 pt-3" style={{ background: '#fff', color: CC.text }}>
-      {/* 焦點名稱 */}
-      <div className="flex items-baseline gap-2 h-8 shrink-0">
-        <span className="text-[15px] font-bold truncate">{title}</span>
-        <span className="text-[11.5px] shrink-0" style={{ color: CC.sub }}>{level}層級</span>
-      </div>
-
-      {/* 環圈＋三個數字 */}
-      <div className="flex items-center gap-4 py-2 shrink-0">
-        <Donut total={kpi.meterTotal} on={kpi.meterTotal - kpi.meterOffline} />
-        <div className="flex-1 grid grid-cols-3 gap-2 min-w-0">
-          <Stat color={BLUE} label="電表連線" value={`${kpi.meterRate.toFixed(1)}`} unit="%" />
-          <Stat color={RED} label="斷線電表" value={kpi.meterOffline.toLocaleString()} warn={kpi.meterOffline > 0} />
-          <Stat color={AMBER} label="歸屬錯誤" value={kpi.misassigned.toLocaleString()} />
-        </div>
-      </div>
-      <div className="flex items-center gap-3 text-[11.5px] pb-3 shrink-0 whitespace-nowrap" style={{ color: CC.sub, borderBottom: `1px solid ${CC.line}` }}>
-        <span>DCU <b className="cc-num" style={{ color: CC.text }}>{kpi.dcuTotal.toLocaleString()}</b></span>
-        <span>斷線 <b className="cc-num" style={{ color: kpi.dcuOffline ? RED : CC.text }}>{kpi.dcuOffline}</b></span>
-        <span>連線率 <b className="cc-num" style={{ color: CC.text }}>{kpi.dcuRate.toFixed(1)}%</b></span>
-        <span>LP <b className="cc-num" style={{ color: CC.text }}>{kpi.lpRate.toFixed(1)}%</b></span>
-      </div>
-
+    <>
       {/* 全台：台灣地圖；其他層：趨勢圖；電表：明細 */}
       {sel.meterId ? <MeterDetail id={sel.meterId} />
         : !sel.city ? (
-          <div className="pt-3 shrink-0 flex flex-col" style={{ height: 300 }}>
+          <div className="ops-scope-map pt-3 shrink-0 flex flex-col">
             <div className="text-[12.5px] font-semibold mb-1">縣市 DCU 連線率</div>
-            <MiniTaiwanMap light selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
+            <MiniTaiwanMap light palette={RADIAL_COLORS} selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
           </div>
         ) : <Trend seed={title} rate={sel.dcuId ? kpi.meterRate : kpi.dcuRate} caption={sel.dcuId ? '電表連線率' : 'DCU 連線率'} />}
 
       {/* 頁籤表格 */}
-      <div className="flex items-end gap-5 mt-3 shrink-0 text-[12.5px]" style={{ borderBottom: `1px solid ${CC.line}` }}>
+      <SlidingMenu label="戰情摘要" className="mt-3 shrink-0 text-[12.5px]">
         {tabs.map((x, i) => (
-          <button key={x.label} onClick={() => setTab(i)} className="relative pb-2 whitespace-nowrap" style={{ color: i === t ? BLUE : CC.sub, fontWeight: i === t ? 600 : 400 }}>
+          <button key={x.label} type="button" data-menu-item="" aria-pressed={i === tab} onClick={() => setTab(i)}
+            className="flex h-7 flex-1 items-center justify-center gap-1 px-1.5 whitespace-nowrap">
             {x.label}
-            {!!x.badge && <span className="absolute -top-1.5 -right-3.5 min-w-[16px] h-4 px-1 rounded-full text-[9.5px] grid place-items-center text-white cc-num" style={{ background: RED }}>{x.badge > 99 ? '99+' : x.badge}</span>}
-            {i === t && <i className="absolute left-0 right-0 -bottom-px h-[2px]" style={{ background: BLUE }} />}
+            {!!x.badge && <span className="min-w-[16px] h-4 px-1 rounded-full text-[9.5px] grid place-items-center text-white cc-num" style={{ background: RED }}>{x.badge > 99 ? '99+' : x.badge}</span>}
           </button>
         ))}
-      </div>
+      </SlidingMenu>
       <div className="flex-1 min-h-0 overflow-y-auto cc-scroll -mr-3 pr-3 pb-3">
-        {t === 0 ? <RankTable rank={rank} sel={sel} onRank={onRank} /> : <AlarmTable rows={t === 1 ? off : mis} onPick={onAlarm} />}
+        {tab === 0 ? <RankTable rank={rank} sel={sel} onRank={onRank} palette={RADIAL_COLORS} /> : <AlarmTable rows={tab === 1 ? off : mis} onPick={onAlarm} />}
       </div>
-    </div>
+    </>
   )
 }
 
 function Donut({ total, on }: { total: number; on: number }) {
   const r = 40, c = 2 * Math.PI * r, k = total ? on / total : 0
+  const size = 70
   return (
-    <div className="relative w-[104px] h-[104px] shrink-0">
-      <svg width={104} height={104} viewBox="0 0 104 104">
-        <circle cx={52} cy={52} r={r} fill="none" stroke="#eef1f5" strokeWidth={8} />
+    <div className="relative shrink-0" style={{ width: size, height: size }}>
+      <svg aria-hidden="true" width={size} height={size} viewBox="0 0 104 104">
+        <circle cx={52} cy={52} r={r} fill="none" stroke={CC.track} strokeWidth={8} />
         <circle cx={52} cy={52} r={r} fill="none" stroke={RED} strokeWidth={8} strokeDasharray={`${c} ${c}`} transform="rotate(-90 52 52)" />
         <circle cx={52} cy={52} r={r} fill="none" stroke={BLUE} strokeWidth={8} strokeDasharray={`${c * k} ${c}`} transform="rotate(-90 52 52)" style={{ transition: 'stroke-dasharray .6s' }} />
       </svg>
       <div className="absolute inset-0 grid place-items-center text-center leading-tight">
         <div>
-          <div className="text-[10.5px]" style={{ color: CC.sub }}>電表數</div>
-          <div className="cc-num font-bold" style={{ fontSize: total >= 100000 ? 14 : 17 }}>{total.toLocaleString()}</div>
+          <div className="text-[9px]" style={{ color: CC.sub }}>電表數</div>
+          <div className="cc-num text-[11.5px] font-bold">{total.toLocaleString()}</div>
         </div>
       </div>
     </div>
@@ -114,9 +135,9 @@ function Donut({ total, on }: { total: number; on: number }) {
 
 function Stat({ color, label, value, unit, warn }: { color: string; label: string; value: string; unit?: string; warn?: boolean }) {
   return (
-    <div className="leading-tight">
+    <div className="cone-summary-meter-row leading-tight">
       <div className="flex items-center gap-1 text-[11px] whitespace-nowrap" style={{ color: CC.sub }}><i className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />{label}</div>
-      <div className="cc-num font-semibold mt-1 whitespace-nowrap" style={{ color: warn ? RED : CC.text, fontSize: value.length > 5 ? 14.5 : 17 }}>{value}<span className="text-[11px] font-normal ml-0.5" style={{ color: CC.sub }}>{unit}</span></div>
+      <div className="cc-num text-xs font-semibold whitespace-nowrap" style={{ color: warn ? RED : CC.text }}>{value}<span className="text-[11px] font-normal ml-0.5" style={{ color: CC.sub }}>{unit}</span></div>
     </div>
   )
 }
@@ -142,17 +163,17 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
     <div className="pt-3 shrink-0">
       <div className="flex items-center text-[12.5px]">
         <span className="font-semibold">{caption}趨勢</span>
-        <span className="ml-auto flex gap-1.5 text-[11.5px]" style={{ color: CC.sub }}>
-          {(['週', '月', '季', '年'] as const).map((s, i) => (
-            <span key={s} className="flex gap-1.5">{i > 0 && <i>/</i>}<button onClick={() => setSpan(s)} style={span === s ? { color: CC.text, fontWeight: 700 } : undefined}>{s}</button></span>
+        <SlidingMenu label="趨勢區間" className="ml-auto cc-slider-numbers text-[11.5px]">
+          {(['週', '月', '季', '年'] as const).map((s) => (
+            <button key={s} type="button" data-menu-item="" aria-pressed={span === s} onClick={() => setSpan(s)}>{s}</button>
           ))}
-        </span>
+        </SlidingMenu>
       </div>
       <div className="text-[10.5px] mt-0.5" style={{ color: CC.sub }}>單位：%（示範資料）</div>
       <svg width={W} height={H} className="block mt-1">
         <defs><linearGradient id="tr-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={BLUE} stopOpacity=".32" /><stop offset="1" stopColor={BLUE} stopOpacity=".04" /></linearGradient></defs>
         {[lo, (lo + hi) / 2, hi].map((v) => (
-          <g key={v}><line x1={26} x2={W - 4} y1={y(v)} y2={y(v)} stroke="#eef1f5" /><text x={22} y={y(v) + 3} textAnchor="end" fontSize={9} fill="#94a3b8" className="cc-num">{Math.round(v)}</text></g>
+          <g key={v}><line x1={26} x2={W - 4} y1={y(v)} y2={y(v)} stroke={CC.track} /><text x={22} y={y(v) + 3} textAnchor="end" fontSize={9} fill="#94a3b8" className="cc-num">{Math.round(v)}</text></g>
         ))}
         <path d={`${line}L${x(n - 1)} ${H - 16}L${x(0)} ${H - 16}Z`} fill="url(#tr-fill)" />
         <path d={line} fill="none" stroke={BLUE} strokeWidth={1.4} />
@@ -162,7 +183,7 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
   )
 }
 
-function RankTable({ rank, sel, onRank }: { rank: Props['rank']; sel: Selection; onRank: (r: RankRow) => void }) {
+function RankTable({ rank, sel, onRank, palette }: { rank: Props['rank']; sel: Selection; onRank: (r: RankRow) => void; palette: Record<Health, string> }) {
   const max = Math.max(1, ...rank.rows.map((r) => r.count))
   const meter = rank.kind === 'meter'
   const th = 'h-8 text-[11.5px] font-normal'
@@ -180,16 +201,16 @@ function RankTable({ rank, sel, onRank }: { rank: Props['rank']; sel: Selection;
         {rank.rows.length === 0 && <tr><td colSpan={3} className="py-4 text-center" style={{ color: CC.sub }}>無資料</td></tr>}
         {rank.rows.slice(0, 300).map((r) => {
           const on = r.key === sel.meterId || r.key === sel.dcuId
-          const col = r.health === 'none' ? CC.sub : TIER[r.health]
+          const col = r.health === 'none' ? CC.sub : palette[r.health]
           return (
-            <tr key={r.key} onClick={() => onRank(r)} className="h-8 cursor-pointer hover:bg-slate-50" style={on ? { background: '#e8f3ff' } : undefined}>
+            <tr key={r.key} onClick={() => onRank(r)} className="h-8 cursor-pointer hover:bg-slate-50" style={on ? { background: CC.fillOn } : undefined}>
               <td className="truncate whitespace-nowrap pr-2">
                 <i className="inline-block w-1.5 h-1.5 rounded-full mr-1.5 align-middle" style={{ background: col }} />{r.name}
               </td>
               {meter ? <td className="text-center truncate whitespace-nowrap" style={{ color: CC.sub }}>{r.sub}</td> : (
                 <td>
                   <div className="flex items-center gap-1.5">
-                    <div className="flex-1 h-1.5 rounded-full" style={{ background: '#eef1f5' }}><div className="h-full rounded-full" style={{ width: `${(r.count / max) * 100}%`, background: BLUE }} /></div>
+                    <div className="flex-1 h-1.5 rounded-full" style={{ background: CC.track }}><div className="h-full rounded-full" style={{ width: `${(r.count / max) * 100}%`, background: BLUE }} /></div>
                     <span className="cc-num w-8 text-right">{r.count}</span>
                   </div>
                 </td>
@@ -219,7 +240,7 @@ function AlarmTable({ rows, onPick }: { rows: AlarmRow[]; onPick: (a: AlarmRow) 
           <tr key={a.id} onClick={() => onPick(a)} className="h-8 cursor-pointer hover:bg-slate-50" title={a.place}>
             <td className="whitespace-nowrap">
               {a.kind === 'dcuOffline'
-                ? <span className="flex items-center gap-1.5"><Unplug size={12} color={TIER.off} />DCU 斷線</span>
+                ? <span className="flex items-center gap-1.5"><Unplug size={12} color={RADIAL_COLORS.off} />DCU 斷線</span>
                 : <span className="flex items-center gap-1.5"><AlertTriangle size={12} color={AMBER} />歸屬錯誤</span>}
             </td>
             <td className="truncate whitespace-nowrap">{a.kind === 'dcuOffline' ? a.dcuId : a.id.slice(4)}</td>
@@ -251,7 +272,7 @@ function MeterDetail({ id }: { id: string }) {
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
             <span style={{ color: CC.sub }}>{k}</span>
-            <span className="cc-num truncate whitespace-nowrap" style={k === '狀態' ? { color: h === 'normal' ? TIER.normal : h === 'none' ? CC.sub : TIER[h], fontWeight: 600 } : undefined}>{v}</span>
+            <span className="cc-num truncate whitespace-nowrap" style={k === '狀態' ? { color: h === 'normal' ? RADIAL_COLORS.normal : h === 'none' ? CC.sub : RADIAL_COLORS[h], fontWeight: 600 } : undefined}>{v}</span>
           </div>
         ))}
       </div>

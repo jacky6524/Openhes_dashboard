@@ -13,13 +13,14 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { ChevronRight, Crosshair } from 'lucide-react'
+import { ChevronDown, CircleDot, Crosshair, Orbit } from 'lucide-react'
 import { dcuById, type Dcu } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { officesOfCity, type Health, type Selection } from '@/data/commandCenter'
-import { CC } from './ccTheme'
-import { SearchBox } from './Galaxy3D'
-import { TIER } from './OpsTree'
+import { CC, RADIAL_COLORS } from './ccTheme'
+import { OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
+import { SlidingMenu } from './SlidingMenu'
+import { createOutwardLabelLayout } from './outwardLabels'
 import { childrenOf, CrossCard, dcuNode, discTex, MeterDial, pathOf, type ConeDial, type TN } from './OpsCone3D'
 import type { HoverInfo } from './types'
 
@@ -32,9 +33,10 @@ interface Props {
   hoverCity?: string | null
   dim: DrillDim
   onDim: (d: DrillDim) => void
+  workspace: OpsWorkspaceTools
 }
 
-const BG = '#eef2f5'
+const BG = '#f7f8f4'
 const CROSS = '#7c3aed'
 const FOCUS = '#2563eb'
 const ALL_TIERS: Record<Health, boolean> = { normal: true, warn: true, alert: true, off: true, none: true }
@@ -253,7 +255,7 @@ const easeOut = (k: number) => 1 - Math.pow(1 - k, 3)
 const easeInOut = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2)
 
 function nodeObject(d: DN, mats: THREE.Material[]): { obj: THREE.Object3D; top: number } {
-  const n = d.n, col = n.health === 'none' ? '#94a3b8' : TIER[n.health]
+  const n = d.n, col = n.health === 'none' ? '#94a3b8' : RADIAL_COLORS[n.health]
   const g = new THREE.Group(), G = geo()
   if (n.kind === 'city') {
     const m = new THREE.MeshStandardMaterial({ color: new THREE.Color('#dde1e7').lerp(new THREE.Color(col), 0.1), roughness: 0.35, metalness: 0.05, transparent: true })
@@ -327,7 +329,9 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
       el.innerHTML = d.n.kind === 'city'
         ? `<b>${d.n.label}</b><i>斷線 DCU：<em${d.n.bad ? '' : ' class="ok"'}>${d.n.bad ?? 0}</em></i>`
         : d.role === 'center' || d.role === 'peer' || d.n.kind === 'meter' ? `<b>${d.n.label}</b><i>${d.n.sub}</i>` : `<b>${d.n.label}</b>`
-      label = new CSS2DObject(el); label.center.set(0.5, 1); group.add(label); labels.push(label)
+      label = new CSS2DObject(el)
+      label.renderOrder = d.focus ? 2 : d.role === 'center' ? 1 : 0
+      group.add(label); labels.push(label)
     }
     // 徽章：縣市／區處／行政區都標；DCU 只標有問題的（否則幾乎每台都有零星斷線電表，畫面全紅）
     if (d.n.bad && d.n.kind !== 'city' && d.n.kind !== 'meter' && d.role !== 'grand' && (d.n.kind !== 'dcu' || d.role === 'center' || isAlarm(d.n))) {
@@ -415,14 +419,13 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
     it.mats.forEach((m, i) => { m.opacity = it.base[i] * alpha })
     it.obj.visible = alpha > 0.01
     it.alpha = alpha
-    // 2D 由正上方看：「上方」是 -z
+    it.label?.position.copy(it.cur)
+    // 徽章保留在節點旁，名稱則依相機投影放到分支外側。
     if (S.flat) {
       const tz = it.cur.z - it.d.r * 1.05
-      it.label?.position.set(it.cur.x, it.cur.y, tz - 0.4)
       it.badge?.position.set(it.cur.x, it.cur.y, tz + it.d.r * 0.3)
     } else {
       const topY = it.cur.y + it.d.r * it.top
-      it.label?.position.set(it.cur.x, topY + 0.6, it.cur.z)
       it.badge?.position.set(it.cur.x, topY, it.cur.z)
     }
   }
@@ -519,9 +522,11 @@ function createEngine(host: HTMLDivElement): Engine {
   let pending: { S: DScene; offset: THREE.Vector3; at: number } | null = null
   let tween: { t0: number; dur: number; fromT: THREE.Vector3; toT: THREE.Vector3; fromP: THREE.Vector3; toP: THREE.Vector3 } | null = null
   let hover: string | null = null, ext: string | null = null
+  const resolution = new THREE.Vector2()
 
   const resize = () => {
     const w = host.clientWidth || 1, h = host.clientHeight || 1
+    resolution.set(w, h)
     renderer.setSize(w, h); css.setSize(w, h)
     camera.aspect = w / h; camera.updateProjectionMatrix()
   }
@@ -541,6 +546,8 @@ function createEngine(host: HTMLDivElement): Engine {
 
   // 螢幕空間挑選
   const v = new THREE.Vector3()
+  const labelOrigin = new THREE.Vector3()
+  const placeLabel = createOutwardLabelLayout(camera, resolution)
   const pickAt = (cx: number, cy: number): Item | null => {
     if (!cur || pending) return null
     const rect = renderer.domElement.getBoundingClientRect()
@@ -568,7 +575,7 @@ function createEngine(host: HTMLDivElement): Engine {
     const k = it ? it.d.n.key : null
     if (k !== hover) { hover = k; cur?.hot(hover ?? ext) }
     el.style.cursor = it ? 'pointer' : cur?.S.locked ? 'default' : 'grab'
-    eng.handlers.hover(it ? { x: e.clientX, y: e.clientY, title: it.d.n.kind === 'meter' ? it.d.n.key : it.d.n.label, lines: it.d.n.info, color: TIER[it.d.n.health] } : null)
+    eng.handlers.hover(it ? { x: e.clientX, y: e.clientY, title: it.d.n.kind === 'meter' ? it.d.n.key : it.d.n.label, lines: it.d.n.info, color: RADIAL_COLORS[it.d.n.health] } : null)
   }
   const onDown = (e: PointerEvent) => { down = { x: e.clientX, y: e.clientY } }
   const onUp = (e: PointerEvent) => {
@@ -602,6 +609,8 @@ function createEngine(host: HTMLDivElement): Engine {
     // 霧跟鏡頭距離走：近清遠淡；CSS 標籤跟著淡
     const d = camera.position.distanceTo(controls.target)
     fog.near = d * 1.05; fog.far = d * 2.6
+    controls.update()
+    renderer.render(scene, camera)
     for (const b of [cur, ...outgoing]) {
       if (!b) continue
       for (const it of b.items.values()) {
@@ -609,12 +618,17 @@ function createEngine(host: HTMLDivElement): Engine {
         v.copy(it.cur).add(b.offset)
         const ff = Math.min(1, Math.max(0, (camera.position.distanceTo(v) - fog.near) / (fog.far - fog.near)))
         const o = String(it.alpha * (1 - ff * 0.85))
-        if (it.label) it.label.element.style.opacity = o
+        if (it.label) {
+          const parent = it.d.par ? b.items.get(it.d.par) : undefined
+          labelOrigin.copy(b.offset)
+          if (parent) labelOrigin.add(parent.cur)
+          const radiusScale = it.d.n.kind === 'meter' ? 1.04 : it.d.role === 'center' || it.d.role === 'peer' ? 1.45 : 1.2
+          placeLabel(it.label, v, it.obj.scale.x * radiusScale, it.d.role === 'center' ? undefined : labelOrigin)
+          it.label.element.style.opacity = o
+        }
         if (it.badge) it.badge.element.style.opacity = o
       }
     }
-    controls.update()
-    renderer.render(scene, camera)
     css.render(scene, camera)
   }
   loop()
@@ -689,7 +703,7 @@ function createEngine(host: HTMLDivElement): Engine {
 /* =====================================================================
  * 元件
  * ===================================================================== */
-export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim }: Props) {
+export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, workspace }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const eng = useRef<Engine | null>(null)
   const [tiers, setTiers] = useState(ALL_TIERS)
@@ -720,18 +734,6 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim }: Prop
     const n = dial.items.length
     onPick(dial.items[(((dial.si + d) % n) + n) % n].pick)
   }
-  const spinRef = useRef(spin); spinRef.current = spin
-  useEffect(() => {
-    if (!dial) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-      if (e.key === 'ArrowRight') { e.preventDefault(); spinRef.current(1) }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); spinRef.current(-1) }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [!!dial]) // eslint-disable-line react-hooks/exhaustive-deps
-
   // 麵包屑：全台 › 縣市 › 區處 › 行政區 › DCU › 電表
   const crumbs = useMemo(() => {
     const out: { key: string; label: string; pick: Partial<Selection> }[] = []
@@ -749,73 +751,57 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim }: Prop
   const pathDcu = path.find((x) => x.kind === 'dcu')?.key ?? null
 
   return (
-    <div className="absolute inset-0 overflow-hidden" style={{ background: `radial-gradient(#d3dae2 1px, transparent 1.2px) 0 0 / 16px 16px, ${BG}` }}>
+    <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs}
+      help={<div className="space-y-2"><p>點選節點鑽進下一層，點中心或層級路徑可返回。</p><p>在探索視角拖曳旋轉、滾輪縮放，或按「俯視」從正上方查看。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
+      camera={<SlidingMenu label="立體鑽取視角" className="cone-view-switch">
+        <button type="button" data-menu-item="" aria-pressed={dim === '3d'} onClick={() => onDim('3d')}><Orbit size={14} />探索</button>
+        <button type="button" data-menu-item="" aria-pressed={dim === '2d'} onClick={() => onDim('2d')}><CircleDot size={14} />俯視</button>
+      </SlidingMenu>}
+      resetCamera={<button type="button" onClick={() => eng.current?.recenter()} title="回到預設視角"
+        aria-label="回到預設視角" className="cone-tool"><Crosshair size={15} /></button>}>
       <style>{LABEL_CSS}</style>
-      <div ref={wrapRef} className="absolute inset-0" />
-
-      {/* 麵包屑（層級） */}
-      <div className="absolute left-4 top-3 flex items-center gap-1 text-[12.5px] select-none" data-crumb>
-        {crumbs.map((c, i) => {
-          const last = i === crumbs.length - 1
-          return (
-            <span key={c.key} className="flex items-center gap-1">
-              {i > 0 && <ChevronRight size={13} style={{ color: '#94a3b8' }} />}
-              <button disabled={last} onClick={() => onPick(c.pick)} className={last ? 'font-bold' : 'hover:underline'} style={{ color: last ? CC.text : '#64748b' }}>{c.label}</button>
-            </span>
-          )
-        })}
-      </div>
-
-      {/* 右上：搜尋＋3D/2D＋回正 */}
-      <div className="absolute right-4 top-3 flex items-start gap-2">
-        <SearchBox onPick={onPick} className="relative w-[250px]" />
-        <div className="flex h-9 rounded-md border bg-white overflow-hidden text-[12.5px]" style={{ borderColor: CC.line }}>
-          {(['3d', '2d'] as const).map((d) => (
-            <button key={d} onClick={() => onDim(d)} className="w-11 font-medium" style={dim === d ? { background: '#e0ecff', color: FOCUS, boxShadow: `inset 0 0 0 1px ${FOCUS}` } : { color: CC.sub }}>{d.toUpperCase()}</button>
-          ))}
-        </div>
-        <button onClick={() => eng.current?.recenter()} title="回到預設視角" className="h-9 w-9 grid place-items-center rounded-md border bg-white" style={{ borderColor: CC.line, color: CC.sub }}><Crosshair size={15} /></button>
-      </div>
-
-      {/* 右下：圖例（點分級篩選） */}
-      <Legend tiers={tiers} onTiers={setTiers} root={S.key === 'root'} />
+      <div ref={wrapRef} className="ops-drill-canvas absolute inset-0" />
+      <Legend tiers={tiers} onTiers={setTiers} root={S.key === 'root'} hasDial={!!dial} />
 
       {pathDcu && <CrossCard dcuId={pathDcu} onPick={onPick} />}
       {dial && <MeterDial dial={dial} onSpin={spin} onPick={onPick} />}
-    </div>
+    </OpsWorkspace>
   )
 }
 
-function Legend({ tiers, onTiers, root }: { tiers: Record<Health, boolean>; onTiers: (t: Record<Health, boolean>) => void; root: boolean }) {
+function Legend({ tiers, onTiers, root, hasDial }: { tiers: Record<Health, boolean>; onTiers: (t: Record<Health, boolean>) => void; root: boolean; hasDial: boolean }) {
   const TIERS: [Health, string][] = [['normal', '≥ 97%'], ['warn', '90–97%'], ['alert', '< 90%'], ['off', '斷線'], ['none', '停用']]
   const row = 'flex items-center gap-2 whitespace-nowrap h-5'
   return (
-    <div className="absolute right-4 bottom-4 w-[156px] rounded-md border bg-white/95 px-3 py-2 text-[11.5px] shadow-sm z-10" style={{ borderColor: CC.line, color: CC.text }}>
-      {root
-        ? <div className={row}><i className="w-3 h-3 rounded-full" style={{ background: 'radial-gradient(circle at 35% 30%, #fff, #b8bec8)' }} />縣市（大小＝電表數）</div>
-        : <div className={row}><i className="w-2.5 h-3 rounded-[2px] relative" style={{ background: '#2b3646' }}><b className="absolute -top-px left-0 right-0 h-[3px] rounded-[2px]" style={{ background: TIER.normal }} /></i>區處／DCU</div>}
-      <div className={row}><i className="w-3 h-3 rounded-full border-2 bg-white" style={{ borderColor: TIER.normal }} />電表</div>
-      <div className={row}><span className="dr-badge" style={{ position: 'static', transform: 'none' }}>3</span>底下斷線數</div>
-      <div className={row}><i className="w-4 h-[2px]" style={{ background: CROSS }} />跨台連線</div>
+    <div className={`cone-filters${hasDial ? ' cone-filters-dial' : ''}`}>
       <div className="mt-1.5 mb-1 text-[10.5px]" style={{ color: CC.sub }}>連線分級（點選篩選）</div>
-      <div className="flex flex-col gap-0.5">
+      <SlidingMenu label="連線分級篩選" className="cc-slider-grid cc-slider-multiple cone-filter-tiers" hoverOnly>
         {TIERS.map(([h, t]) => {
           const on = tiers[h]
           return (
-            <button key={h} onClick={() => onTiers({ ...tiers, [h]: !on })} className={row + ' text-left'} style={{ opacity: on ? 1 : 0.4 }}>
-              <i className="w-2.5 h-2.5 rounded-sm" style={{ background: TIER[h] }} />{t}
-              {!on && <span className="ml-auto text-[10px]" style={{ color: CC.sub }}>隱藏</span>}
+            <button key={h} type="button" data-menu-item="" aria-pressed={on} onClick={() => onTiers({ ...tiers, [h]: !on })} className={row + ' px-1.5 text-left'}>
+              <i className="w-2.5 h-2.5 rounded-sm" style={{ background: RADIAL_COLORS[h] }} />{t}
+              {!on && <span className="cc-menu-meta ml-auto text-[10px]">隱藏</span>}
             </button>
           )
         })}
-      </div>
+      </SlidingMenu>
+      <details className="cone-legend">
+        <summary>圖例 <ChevronDown size={13} /></summary>
+        {root
+          ? <div className={row}><i className="w-3 h-3 rounded-full" style={{ background: 'radial-gradient(circle at 35% 30%, #fff, #b8bec8)' }} />縣市（大小＝電表數）</div>
+          : <div className={row}><i className="w-2.5 h-3 rounded-[2px] relative" style={{ background: '#2b3646' }}><b className="absolute -top-px left-0 right-0 h-[3px] rounded-[2px]" style={{ background: RADIAL_COLORS.normal }} /></i>區處／DCU</div>}
+        <div className={row}><i className="w-3 h-3 rounded-full border-2 bg-white" style={{ borderColor: RADIAL_COLORS.normal }} />電表</div>
+        <div className={row}><span className="dr-badge" style={{ position: 'static', transform: 'none' }}>3</span>底下斷線數</div>
+        <div className={row}><i className="w-4 h-[2px]" style={{ background: CROSS }} />跨台連線</div>
+      </details>
     </div>
   )
 }
 
 const LABEL_CSS = `
 .dr-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2937; font-size: 11.5px;
-  text-shadow: 0 0 3px #eef2f5, 0 0 3px #eef2f5, 0 0 2px #eef2f5; padding-bottom: 2px; }
+  padding: 2px 4px; border-radius: 3px; background: rgba(247,248,244,.94); }
 .dr-label b { display: block; font-weight: 600; }
 .dr-label i { display: block; font-style: normal; font-size: 10.5px; color: #64748b; }
 .dr-label em { font-style: normal; font-weight: 700; color: #ef4444; }
