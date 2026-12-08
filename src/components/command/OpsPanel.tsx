@@ -1,0 +1,260 @@
+/**
+ * 操作版右側面板（2026-12-07，參考 戰情室參考/參考.gif、參考02.gif 的右欄）：
+ * 白底、無卡片框，由上而下：焦點名稱 → 環圈 KPI＋三個數字 → 台灣地圖（全台）或連線率趨勢（其他層）
+ * → 頁籤表格（下層排行／斷線／歸屬錯誤）。電表焦點時多一段電表明細。
+ */
+import { useMemo, useState } from 'react'
+import { AlertTriangle, Unplug } from 'lucide-react'
+import { dcuById, meterById } from '@/data/dcuFleet'
+import { dcuStat } from '@/data/dcuMetrics'
+import { meterHealth, officeLabel, type AlarmRow, type Health, type RankRow, type ScopeKpi, type Selection } from '@/data/commandCenter'
+import { CC } from './ccTheme'
+import { TIER } from './OpsTree'
+import { MiniTaiwanMap } from './MiniTaiwanMap'
+
+const BLUE = '#1890ff'
+const RED = '#ef4444'
+const AMBER = '#f59e0b'
+
+export type RankKind = 'city' | 'office' | 'district' | 'dcu' | 'meter'
+interface Props {
+  sel: Selection
+  kpi: ScopeKpi
+  alarms: AlarmRow[]
+  rank: { title: string; rows: RankRow[]; kind: RankKind }
+  onRank: (r: RankRow) => void
+  onAlarm: (a: AlarmRow) => void
+  mapHover: string | null
+  onMapHover: (c: string | null) => void
+  onMapPick: (c: string) => void
+}
+
+export const meterLabel = (h: Health) => ({ normal: '連線', warn: '歸屬錯誤', alert: '異常', off: '斷線', none: '停用' })[h]
+
+export function OpsPanel({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, onMapHover, onMapPick }: Props) {
+  const level = sel.meterId ? '電表' : sel.dcuId ? 'DCU' : sel.district ? '行政區' : sel.office ? '區處' : sel.city ? '縣市' : '全台'
+  const title = sel.meterId ?? sel.dcuId ?? (sel.city ? `${sel.city}${sel.office ? '・' + officeLabel(sel.office).replace(/\(.*\)/, '') : ''}${sel.district ? '・' + sel.district : ''}` : '全台')
+  const off = alarms.filter((a) => a.kind === 'dcuOffline'), mis = alarms.filter((a) => a.kind === 'misassigned')
+  const [tab, setTab] = useState(0)
+  const tabs: { label: string; badge?: number }[] = [
+    { label: rank.kind === 'meter' ? '收容電表' : rank.kind === 'city' ? '縣市排行' : rank.title.split('・').pop()! + '排行' },
+    { label: 'DCU 斷線', badge: off.length },
+    { label: '歸屬錯誤', badge: mis.length },
+  ]
+  const t = Math.min(tab, tabs.length - 1)
+
+  return (
+    <div className="h-full flex flex-col min-h-0 px-4 pt-3" style={{ background: '#fff', color: CC.text }}>
+      {/* 焦點名稱 */}
+      <div className="flex items-baseline gap-2 h-8 shrink-0">
+        <span className="text-[15px] font-bold truncate">{title}</span>
+        <span className="text-[11.5px] shrink-0" style={{ color: CC.sub }}>{level}層級</span>
+      </div>
+
+      {/* 環圈＋三個數字 */}
+      <div className="flex items-center gap-4 py-2 shrink-0">
+        <Donut total={kpi.meterTotal} on={kpi.meterTotal - kpi.meterOffline} />
+        <div className="flex-1 grid grid-cols-3 gap-2 min-w-0">
+          <Stat color={BLUE} label="電表連線" value={`${kpi.meterRate.toFixed(1)}`} unit="%" />
+          <Stat color={RED} label="斷線電表" value={kpi.meterOffline.toLocaleString()} warn={kpi.meterOffline > 0} />
+          <Stat color={AMBER} label="歸屬錯誤" value={kpi.misassigned.toLocaleString()} />
+        </div>
+      </div>
+      <div className="flex items-center gap-3 text-[11.5px] pb-3 shrink-0 whitespace-nowrap" style={{ color: CC.sub, borderBottom: `1px solid ${CC.line}` }}>
+        <span>DCU <b className="cc-num" style={{ color: CC.text }}>{kpi.dcuTotal.toLocaleString()}</b></span>
+        <span>斷線 <b className="cc-num" style={{ color: kpi.dcuOffline ? RED : CC.text }}>{kpi.dcuOffline}</b></span>
+        <span>連線率 <b className="cc-num" style={{ color: CC.text }}>{kpi.dcuRate.toFixed(1)}%</b></span>
+        <span>LP <b className="cc-num" style={{ color: CC.text }}>{kpi.lpRate.toFixed(1)}%</b></span>
+      </div>
+
+      {/* 全台：台灣地圖；其他層：趨勢圖；電表：明細 */}
+      {sel.meterId ? <MeterDetail id={sel.meterId} />
+        : !sel.city ? (
+          <div className="pt-3 shrink-0 flex flex-col" style={{ height: 300 }}>
+            <div className="text-[12.5px] font-semibold mb-1">縣市 DCU 連線率</div>
+            <MiniTaiwanMap light selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
+          </div>
+        ) : <Trend seed={title} rate={sel.dcuId ? kpi.meterRate : kpi.dcuRate} caption={sel.dcuId ? '電表連線率' : 'DCU 連線率'} />}
+
+      {/* 頁籤表格 */}
+      <div className="flex items-end gap-5 mt-3 shrink-0 text-[12.5px]" style={{ borderBottom: `1px solid ${CC.line}` }}>
+        {tabs.map((x, i) => (
+          <button key={x.label} onClick={() => setTab(i)} className="relative pb-2 whitespace-nowrap" style={{ color: i === t ? BLUE : CC.sub, fontWeight: i === t ? 600 : 400 }}>
+            {x.label}
+            {!!x.badge && <span className="absolute -top-1.5 -right-3.5 min-w-[16px] h-4 px-1 rounded-full text-[9.5px] grid place-items-center text-white cc-num" style={{ background: RED }}>{x.badge > 99 ? '99+' : x.badge}</span>}
+            {i === t && <i className="absolute left-0 right-0 -bottom-px h-[2px]" style={{ background: BLUE }} />}
+          </button>
+        ))}
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto cc-scroll -mr-3 pr-3 pb-3">
+        {t === 0 ? <RankTable rank={rank} sel={sel} onRank={onRank} /> : <AlarmTable rows={t === 1 ? off : mis} onPick={onAlarm} />}
+      </div>
+    </div>
+  )
+}
+
+function Donut({ total, on }: { total: number; on: number }) {
+  const r = 40, c = 2 * Math.PI * r, k = total ? on / total : 0
+  return (
+    <div className="relative w-[104px] h-[104px] shrink-0">
+      <svg width={104} height={104} viewBox="0 0 104 104">
+        <circle cx={52} cy={52} r={r} fill="none" stroke="#eef1f5" strokeWidth={8} />
+        <circle cx={52} cy={52} r={r} fill="none" stroke={RED} strokeWidth={8} strokeDasharray={`${c} ${c}`} transform="rotate(-90 52 52)" />
+        <circle cx={52} cy={52} r={r} fill="none" stroke={BLUE} strokeWidth={8} strokeDasharray={`${c * k} ${c}`} transform="rotate(-90 52 52)" style={{ transition: 'stroke-dasharray .6s' }} />
+      </svg>
+      <div className="absolute inset-0 grid place-items-center text-center leading-tight">
+        <div>
+          <div className="text-[10.5px]" style={{ color: CC.sub }}>電表數</div>
+          <div className="cc-num font-bold" style={{ fontSize: total >= 100000 ? 14 : 17 }}>{total.toLocaleString()}</div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function Stat({ color, label, value, unit, warn }: { color: string; label: string; value: string; unit?: string; warn?: boolean }) {
+  return (
+    <div className="leading-tight">
+      <div className="flex items-center gap-1 text-[11px] whitespace-nowrap" style={{ color: CC.sub }}><i className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />{label}</div>
+      <div className="cc-num font-semibold mt-1 whitespace-nowrap" style={{ color: warn ? RED : CC.text, fontSize: value.length > 5 ? 14.5 : 17 }}>{value}<span className="text-[11px] font-normal ml-0.5" style={{ color: CC.sub }}>{unit}</span></div>
+    </div>
+  )
+}
+
+/** 連線率趨勢（示範資料：以目前值為終點、依範圍名稱產生固定起伏） */
+function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: string }) {
+  const [span, setSpan] = useState<'週' | '月' | '季' | '年'>('月')
+  const n = { 週: 7, 月: 30, 季: 13, 年: 12 }[span]
+  const pts = useMemo(() => {
+    let h = 0; for (const ch of seed + span) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+    const rnd = () => { h = (h * 1103515245 + 12345) >>> 0; return (h >>> 8) / 16777216 }
+    const out: number[] = []
+    let v = rate
+    for (let i = 0; i < n; i++) { out.unshift(Math.min(100, Math.max(0, v))); v += (rnd() - 0.5) * 2.4 + (rate - v) * 0.15 }
+    return out
+  }, [seed, span, rate, n])
+  const W = 304, H = 96, lo = Math.floor(Math.min(...pts) - 1), hi = Math.min(100, Math.ceil(Math.max(...pts) + 1))
+  const x = (i: number) => 26 + (i / (n - 1)) * (W - 30), y = (v: number) => 6 + (1 - (v - lo) / Math.max(1, hi - lo)) * (H - 22)
+  const line = pts.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join('')
+  const labels = { 週: ['一', '二', '三', '四', '五', '六', '日'], 月: Array.from({ length: 30 }, (_, i) => String(i + 1).padStart(2, '0')), 季: Array.from({ length: 13 }, (_, i) => `W${i + 1}`), 年: Array.from({ length: 12 }, (_, i) => `${i + 1}月`) }[span]
+  const step = Math.ceil(n / 8)
+  return (
+    <div className="pt-3 shrink-0">
+      <div className="flex items-center text-[12.5px]">
+        <span className="font-semibold">{caption}趨勢</span>
+        <span className="ml-auto flex gap-1.5 text-[11.5px]" style={{ color: CC.sub }}>
+          {(['週', '月', '季', '年'] as const).map((s, i) => (
+            <span key={s} className="flex gap-1.5">{i > 0 && <i>/</i>}<button onClick={() => setSpan(s)} style={span === s ? { color: CC.text, fontWeight: 700 } : undefined}>{s}</button></span>
+          ))}
+        </span>
+      </div>
+      <div className="text-[10.5px] mt-0.5" style={{ color: CC.sub }}>單位：%（示範資料）</div>
+      <svg width={W} height={H} className="block mt-1">
+        <defs><linearGradient id="tr-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={BLUE} stopOpacity=".32" /><stop offset="1" stopColor={BLUE} stopOpacity=".04" /></linearGradient></defs>
+        {[lo, (lo + hi) / 2, hi].map((v) => (
+          <g key={v}><line x1={26} x2={W - 4} y1={y(v)} y2={y(v)} stroke="#eef1f5" /><text x={22} y={y(v) + 3} textAnchor="end" fontSize={9} fill="#94a3b8" className="cc-num">{Math.round(v)}</text></g>
+        ))}
+        <path d={`${line}L${x(n - 1)} ${H - 16}L${x(0)} ${H - 16}Z`} fill="url(#tr-fill)" />
+        <path d={line} fill="none" stroke={BLUE} strokeWidth={1.4} />
+        {labels.map((l, i) => i % step === 0 || (i === n - 1 && (n - 1) % step >= step / 2) ? <text key={i} x={x(i)} y={H - 4} textAnchor="middle" fontSize={9} fill="#94a3b8" className="cc-num">{l}</text> : null)}
+      </svg>
+    </div>
+  )
+}
+
+function RankTable({ rank, sel, onRank }: { rank: Props['rank']; sel: Selection; onRank: (r: RankRow) => void }) {
+  const max = Math.max(1, ...rank.rows.map((r) => r.count))
+  const meter = rank.kind === 'meter'
+  const th = 'h-8 text-[11.5px] font-normal'
+  return (
+    <table className="w-full text-[12px]" style={{ tableLayout: 'fixed' }}>
+      <colgroup><col /><col style={{ width: meter ? 64 : 104 }} /><col style={{ width: 58 }} /></colgroup>
+      <thead className="sticky top-0 bg-white z-[1]" style={{ color: CC.sub }}>
+        <tr>
+          <th className={th + ' text-left'}>{meter ? '電表' : rank.kind === 'city' ? '縣市' : rank.kind === 'office' ? '區處' : rank.kind === 'district' ? '行政區' : 'DCU'}</th>
+          <th className={th + (meter ? ' text-center' : ' text-left')}>{meter ? '地區' : rank.kind === 'dcu' ? '電表數' : 'DCU 數'}</th>
+          <th className={th + ' text-right'}>{meter ? '狀態' : '連線率'}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rank.rows.length === 0 && <tr><td colSpan={3} className="py-4 text-center" style={{ color: CC.sub }}>無資料</td></tr>}
+        {rank.rows.slice(0, 300).map((r) => {
+          const on = r.key === sel.meterId || r.key === sel.dcuId
+          const col = r.health === 'none' ? CC.sub : TIER[r.health]
+          return (
+            <tr key={r.key} onClick={() => onRank(r)} className="h-8 cursor-pointer hover:bg-slate-50" style={on ? { background: '#e8f3ff' } : undefined}>
+              <td className="truncate whitespace-nowrap pr-2">
+                <i className="inline-block w-1.5 h-1.5 rounded-full mr-1.5 align-middle" style={{ background: col }} />{r.name}
+              </td>
+              {meter ? <td className="text-center truncate whitespace-nowrap" style={{ color: CC.sub }}>{r.sub}</td> : (
+                <td>
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex-1 h-1.5 rounded-full" style={{ background: '#eef1f5' }}><div className="h-full rounded-full" style={{ width: `${(r.count / max) * 100}%`, background: BLUE }} /></div>
+                    <span className="cc-num w-8 text-right">{r.count}</span>
+                  </div>
+                </td>
+              )}
+              <td className="text-right cc-num whitespace-nowrap" style={{ color: r.health === 'normal' ? CC.text : col }}>
+                {meter ? meterLabel(r.health) : r.health === 'off' ? '斷線' : `${r.rate.toFixed(1)}%`}
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
+function AlarmTable({ rows, onPick }: { rows: AlarmRow[]; onPick: (a: AlarmRow) => void }) {
+  const th = 'h-8 text-[11.5px] font-normal'
+  return (
+    <table className="w-full text-[12px]" style={{ tableLayout: 'fixed' }}>
+      <colgroup><col style={{ width: 84 }} /><col /><col style={{ width: 96 }} /></colgroup>
+      <thead className="sticky top-0 bg-white z-[1]" style={{ color: CC.sub }}>
+        <tr><th className={th + ' text-left'}>類型</th><th className={th + ' text-left'}>對象</th><th className={th + ' text-right'}>發生時間</th></tr>
+      </thead>
+      <tbody>
+        {rows.length === 0 && <tr><td colSpan={3} className="py-4 text-center" style={{ color: CC.sub }}>範圍內無資料</td></tr>}
+        {rows.slice(0, 300).map((a) => (
+          <tr key={a.id} onClick={() => onPick(a)} className="h-8 cursor-pointer hover:bg-slate-50" title={a.place}>
+            <td className="whitespace-nowrap">
+              {a.kind === 'dcuOffline'
+                ? <span className="flex items-center gap-1.5"><Unplug size={12} color={TIER.off} />DCU 斷線</span>
+                : <span className="flex items-center gap-1.5"><AlertTriangle size={12} color={AMBER} />歸屬錯誤</span>}
+            </td>
+            <td className="truncate whitespace-nowrap">{a.kind === 'dcuOffline' ? a.dcuId : a.id.slice(4)}</td>
+            <td className="text-right cc-num whitespace-nowrap" style={{ color: CC.sub }}>{a.time.replace(/-/g, '/').slice(0, 16)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+
+function MeterDetail({ id }: { id: string }) {
+  const m = meterById.get(id)
+  if (!m) return null
+  const h = meterHealth(m), s = dcuStat(m.expectedDcuId), d = dcuById.get(m.dcuId)
+  const rows: [string, string][] = [
+    ['狀態', meterLabel(h)],
+    ['所在地', `${m.city}${m.district}`],
+    ['收容 DCU', m.dcuId + (d && !d.online ? '（斷線）' : '')],
+    ['白名單 DCU', m.expectedDcuId],
+    ['最後連線', m.last.replace(/-/g, '/')],
+    ['最後 LP', m.lastLp.replace(/-/g, '/')],
+    ['所屬 DCU 連線率', `${s.connectRate.toFixed(1)}%`],
+  ]
+  return (
+    <div className="pt-3 shrink-0">
+      <div className="text-[12.5px] font-semibold mb-1.5">電表明細</div>
+      <div className="grid grid-cols-[92px_1fr] gap-y-1 text-[12px]">
+        {rows.map(([k, v]) => (
+          <div key={k} className="contents">
+            <span style={{ color: CC.sub }}>{k}</span>
+            <span className="cc-num truncate whitespace-nowrap" style={k === '狀態' ? { color: h === 'normal' ? TIER.normal : h === 'none' ? CC.sub : TIER[h], fontWeight: 600 } : undefined}>{v}</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
