@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { RADIAL_COLORS } from './ccTheme'
+import { RADIAL_COLORS, STATUS_TEXT } from './ccTheme'
 import type { GaugeLevel } from './LevelGauge'
 import type { Health } from '@/data/commandCenter'
 
@@ -12,10 +12,11 @@ interface Props {
 export function ConeLevelTimeline({ levels, reading, onRoot }: Props) {
   const current = levels.map((level) => level.value !== null).lastIndexOf(true)
   const color = RADIAL_COLORS[reading.health]
+  const textColor = STATUS_TEXT[reading.health]
 
   return (
     <nav className="cone-level-timeline" aria-label="層級路徑"
-      style={{ '--cone-level-color': color, '--cone-level-current': current + 1 } as CSSProperties}>
+      style={{ '--cone-level-color': color, '--cone-level-text': textColor, '--cone-level-current': current + 1 } as CSSProperties}>
       <ol>
         <li aria-current={current === -1 ? 'location' : undefined} data-visited="true">
           <button type="button" className="cone-level-step" onClick={onRoot} title="回到全台" aria-label={`回到全台，${reading.caption} ${reading.text}`}>
