@@ -24,10 +24,12 @@ interface Props extends OpsWorkspaceTools {
   camera?: ReactNode
   resetCamera?: ReactNode
   pagers?: ReactNode
+  /** 放在麵包屑最前面的返回鈕（不在最上層時才給） */
+  back?: ReactNode
   children: ReactNode
 }
 
-export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera, pagers, mapDetails, onCloseMap, scopeSummary, levelPath, children }: Props) {
+export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera, pagers, back, mapDetails, onCloseMap, scopeSummary, levelPath, children }: Props) {
   const [panel, setPanel] = useState<'help' | 'map' | null>(null)
   const mapTrigger = useRef<HTMLButtonElement>(null)
   const helpTrigger = useRef<HTMLButtonElement>(null)
@@ -79,6 +81,7 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
         </aside>
       )}
       <nav className="cone-crumbs" aria-label="目前層級">
+        {back}
         {crumbs.map((node, index) => index === crumbs.length - 1
           ? <span key={node.key} aria-current="location">{node.label}</span>
           : <button type="button" key={node.key} onClick={() => onPick(node.pick)}>{node.label}<ChevronRight size={12} /></button>)}

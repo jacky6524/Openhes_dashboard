@@ -6,7 +6,7 @@ import { AlertTriangle, Unplug } from 'lucide-react'
 import { dcuById, meterById } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { meterHealth, officeLabel, type AlarmRow, type Health, type RankRow, type ScopeKpi, type Selection } from '@/data/commandCenter'
-import { CC, RADIAL_COLORS } from './ccTheme'
+import { CC, RADIAL_COLORS, STATUS_TEXT } from './ccTheme'
 import { MiniTaiwanMap } from './MiniTaiwanMap'
 import { SlidingMenu } from './SlidingMenu'
 
@@ -272,7 +272,7 @@ function MeterDetail({ id }: { id: string }) {
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
             <span style={{ color: CC.sub }}>{k}</span>
-            <span className="cc-num truncate whitespace-nowrap" style={k === '狀態' ? { color: h === 'normal' ? RADIAL_COLORS.normal : h === 'none' ? CC.sub : RADIAL_COLORS[h], fontWeight: 600 } : undefined}>{v}</span>
+            <span className="cc-num truncate whitespace-nowrap" style={k === '狀態' ? { color: h === 'none' ? CC.sub : STATUS_TEXT[h], fontWeight: 600 } : undefined}>{v}</span>
           </div>
         ))}
       </div>

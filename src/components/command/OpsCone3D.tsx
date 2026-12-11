@@ -21,7 +21,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, CircleDot, Crosshair, Orbit, X 
 import { DCUS, cityStats, dcuById, meterById, metersExpectedAll, metersExpectedOf, metersOfDcu, type Dcu, type Meter } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { dcuHealth, meterHealth, officeLabel, officesOfCity, type Health, type Selection } from '@/data/commandCenter'
-import { CC, RADIAL_COLORS } from './ccTheme'
+import { CC, RADIAL_COLORS, STATUS, STATUS_TEXT } from './ccTheme'
 import { OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
 import { createOutwardLabelLayout } from './outwardLabels'
@@ -57,9 +57,9 @@ interface Props {
 }
 type ConeView = 'explore' | 'top'
 
-const BG = '#f7f8f4'
+const BG = '#f7f2f3'
 const PATH_BLUE = '#2563eb'
-const ALARM_RED = '#ef4444'
+const ALARM_RED = STATUS.red
 /** 跨台連線（歸屬錯誤）的紫色 */
 const CROSS = '#7c3aed'
 interface IssueCounts { offlineDcus: number; offlineMeters: number; inbound: number }
@@ -226,6 +226,14 @@ const GHOST_MAX = 10
 const TURN = Math.PI * 2
 const ringR = (n: number, kind: Kind) => Math.max(n === 1 ? 14 : 10, (n * GAP[kind]) / (2 * Math.PI))
 const W_BUCKETS = [1.2, 2, 3, 4.5]
+/** 單一區處的 DCU 預覽：扇形張角與相鄰節點弧長 */
+const SINGLE_FAN = Math.PI * 1.05, SINGLE_FAN_GAP = 9
+/** 多個下層時，每個下層自己的預覽扇形：張角與相鄰小點弧長 */
+const MULTI_FAN = 1.8, MULTI_FAN_GAP = 4.5
+/** 選到的 DCU 移出同層圈後，電表圈和同層圈之間的間隙 */
+const RING_GAP = 14
+/** 下層節點離父節點的最短距離 */
+const BRANCH_STEM = 20
 const branchAngle = (index: number, count: number, heading: number, turntableIndex: number | null) => {
   if (turntableIndex !== null) return ((index - turntableIndex) / count) * TURN
   if (count === 1) return heading + Math.PI * 0.14
@@ -241,13 +249,17 @@ interface PN {
   /** 掛在哪一圈上（圓心＝父節點最終位置）：同圈換選取時沿圓弧轉過去，像轉盤 */
   ring?: { c: THREE.Vector3; R: number }
   issues?: IssueCounts
+  /** 標籤改從這一點往外放（預設是父節點）；焦點只有單一下層時用來把標籤移到連線側邊 */
+  labelFrom?: THREE.Vector3
 }
 /** 跨台連線：actual＝電表實際連到的 DCU（紫實線）；owner＝白名單應屬的 DCU（紫虛線） */
 interface PX { a: THREE.Vector3; b: THREE.Vector3; kind: 'actual' | 'owner' }
 interface PL { a: THREE.Vector3; b: THREE.Vector3; color: string; w: number; ghost: boolean; path: boolean; alarm: boolean }
 export interface ConePager { level: number; title: string; page: number; pages: number; total: number; parent: string }
-/** 電表轉盤：焦點是電表時，同一圈（同一頁）的電表依圈上順序排列，si＝目前焦點 */
+/** 電表轉盤：焦點是 DCU 或電表時，同一圈（同一頁）的電表依圈上順序排列；si＝目前焦點，-1＝停在 DCU 層尚未選電表 */
 export interface ConeDial { items: TN[]; si: number; dcu: TN }
+/** 尚未選電表時，指針停在圈的正中（跟 3D 電表圈正前方一致） */
+export const dialMid = (n: number) => (n - 1) / 2
 interface Layout {
   nodes: PN[]; links: PL[]; cross: PX[]; target: THREE.Vector3; dist: number
   topTarget: THREE.Vector3; topRadius: number; ringCenter: THREE.Vector3; ringRadius: number
@@ -300,9 +312,22 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
     if (pagesN > 1) pagers.push({ level: i, title: `${parent.label} 的${KIND_LABEL[kids[0].kind]}`, page, pages: pagesN, total: all.length, parent: parent.key })
 
     const kind = kids[0].kind
-    const R = Math.max(opt.issueOnly && kind === 'meter' ? 18 : 0, ringR(kids.length, kind))
+    // 縣市、區處、DCU 這幾層至少離父節點 BRANCH_STEM，連線和下層預覽才不會壓到父節點的圓環。
+    // 每一層都套用，鑽進下一層時已選的節點不會跳位。
+    const R = Math.max(kind === 'meter' ? (opt.issueOnly ? 18 : 0) : BRANCH_STEM, ringR(kids.length, kind))
     const si = next ? Math.max(0, kids.findIndex((c) => c.key === next.key)) : (kids.length - 1) / 2
     const upstream = pos[i - 1]
+    // 選到的 DCU 沿放射方向移出同層 DCU 圈，讓它的電表圈和區處的 DCU 圈分開、不重疊。
+    // 直接改 pp（節點與連線共用同一個座標），並把它從原本那一圈取下，換選取時不沿圓弧轉。
+    if (kind === 'meter' && upstream && posRing[i]) {
+      const out = new THREE.Vector3(pp.x - upstream.x, 0, pp.z - upstream.z)
+      if (out.lengthSq() > 1e-6) {
+        pp.addScaledVector(out.normalize(), R + RING_GAP)
+        posRing[i] = undefined
+        const self = nodes.find((n) => n.path && n.n.key === parent.key)
+        if (self) self.ring = undefined
+      }
+    }
     const heading = upstream ? Math.atan2(pp.x - upstream.x, pp.z - upstream.z) : 0
     // 全台與電表是完整一圈；只有電表會隨選取轉到正前方。
     const turntableIndex = kind === 'meter' ? si : i === 0 ? (kids.length - 1) / 2 : null
@@ -317,12 +342,13 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
     if (isMain) footprint.push(...ringPos)
     const ring = R > 1 ? { c: pp.clone(), R } : undefined
     if (next) { pos.push(ringPos[si]); posRing.push(ring); pathRadii.push(nodeRadius(next)) }
-    if (next?.kind === 'meter') {
+    // DCU 層也顯示轉盤（尚未選電表，si＝-1）；選到電表後指針對準焦點。
+    if (kind === 'meter' && (next || i === k)) {
       const items = opt.issueOnly ? kids.map((node): TN => {
         const issues = issuesOf(node)
         return { ...node, sub: issueLabels(issues, 'meter').join('・'), health: issues.offlineMeters ? 'off' : 'warn', cross: undefined }
       }) : kids
-      dial = { items, si, dcu: parent }
+      dial = { items, si: next ? si : -1, dcu: parent }
     }
     if (i < top) continue
 
@@ -351,25 +377,41 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
       })
     }
 
-    // 單一區處仍是一個節點，DCU 預覽沿區處的外側分散。
+    // 單一區處仍是一個節點，DCU 預覽在區處外側對稱展開成扇形（約半圈），
+    // 不繞回焦點那一側，線和圓點才不會壓到焦點的圓環。
     const singleBranch = kids.length === 1
     if (isMain && (!opt.issueOnly || singleBranch) && opt.down >= 2 && kind !== 'meter') {
       const spacing = kids.length > 1 ? (2 * Math.PI * R) / kids.length : 30
       kids.forEach((c, j) => {
         const g = childrenOf(c, sel).filter((x) => shown(x, false)).slice(0, c.kind === 'dcu' ? 6 : GHOST_MAX)
         if (!g.length) return
-        const gr = singleBranch ? Math.min(20, Math.max(9, g.length * 2.1))
-          : Math.min(Math.max(4, ringR(g.length, g[0].kind) * 0.6), spacing * 0.42)
+        const gr = singleBranch ? Math.min(28, Math.max(10, ((g.length - 1) * SINGLE_FAN_GAP) / SINGLE_FAN))
+          : Math.min(Math.max(5, ((g.length - 1) * MULTI_FAN_GAP) / MULTI_FAN), spacing * 0.42)
         const gm = Math.max(...g.map((x) => x.meters))
         const cp = ringPos[j]
         const a0 = Math.atan2(cp.x - pp.x, cp.z - pp.z)
+        // 標籤不壓線：
+        // 焦點只有單一下層時，焦點標籤原本朝外放，會壓在往下層的連線上，改放到連線側邊。
+        // 下層節點的標籤原本朝外放，會落進自己的預覽扇形，改放到扇形邊緣和來線之間的空隙。
+        const turn = Math.atan2(Math.sin(a0 - heading), Math.cos(a0 - heading))
+        const away = turn >= 0 ? 1 : -1
+        const dirFrom = (at: THREE.Vector3, a: number) => new THREE.Vector3(at.x - Math.sin(a), at.y, at.z - Math.cos(a))
+        if (singleBranch) {
+          const focusNode = nodes.find((n) => n.focus)
+          if (focusNode) focusNode.labelFrom = dirFrom(pp, a0 - away * Math.PI / 2)
+        }
+        const kidNode = nodes.find((n) => !n.ghost && n.n.key === c.key)
+        const fanHalf = (singleBranch ? SINGLE_FAN : MULTI_FAN) / 2
+        // 多個下層：放在朝外、夾在兩個扇形之間的空處；單一下層：和焦點標籤分在連線兩側。
+        const labelSide = singleBranch ? away : -away
+        if (i > 0 && kidNode && g.length > 1) kidNode.labelFrom = dirFrom(cp, a0 + labelSide * (fanHalf + Math.PI) / 2)
         g.forEach((x, q) => {
-          const a = singleBranch ? branchAngle(q, g.length, a0, null)
-            : a0 + (g.length === 1 ? 0 : (q / (g.length - 1) - 0.5) * 1.8)
+          const a = singleBranch ? a0 + (g.length === 1 ? 0 : (q / (g.length - 1) - 0.5) * SINGLE_FAN)
+            : a0 + (g.length === 1 ? 0 : (q / (g.length - 1) - 0.5) * MULTI_FAN)
           const p = new THREE.Vector3(cp.x + Math.sin(a) * gr, cp.y - LEVEL_H * 0.8, cp.z + Math.cos(a) * gr)
           nodes.push({ n: x, p, r: NR[x.kind] * (singleBranch ? 0.96 : 0.85), ghost: true,
             path: false, focus: false, label: singleBranch, par: c.key })
-          if (singleBranch) footprint.push(p)
+          footprint.push(p)
           links.push({ a: cp, b: p, color: linkColor(x), w: lineW(x.meters, gm, x.kind), ghost: true, path: false, alarm: false })
         })
       })
@@ -378,7 +420,8 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
 
   const fp = pos[k]
   const hasKids = footprint.length > 0
-  const ringCenter = dial ? pos[k - 1].clone() : fp.clone()
+  const meterFocus = !!dial && dial.si >= 0
+  const ringCenter = meterFocus ? pos[k - 1].clone() : fp.clone()
   const topTarget = ringCenter.clone()
   if (hasKids && k > 0) {
     const frame = new THREE.Box3().setFromPoints([fp, ...footprint])
@@ -387,8 +430,8 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
   }
   const target = hasKids ? topTarget.clone().add(new THREE.Vector3(0, -LEVEL_H * (opt.down >= 2 ? 0.85 : 0.55), 0)) : fp.clone()
   // 電表焦點：鏡頭拉近，兩側鄰居電表也在畫面裡
-  const dist = hasKids ? Math.min(380, Math.max(120, mainR * 2.7 + 80)) : dial ? 86 : 100
-  const ringRadius = dial ? posRing[k]?.R ?? 0 : mainR
+  const dist = hasKids ? Math.min(380, Math.max(120, mainR * 2.7 + 80)) : meterFocus ? 86 : 100
+  const ringRadius = meterFocus ? posRing[k]?.R ?? 0 : mainR
   const extent = k > 0 && hasKids
     ? Math.max(...[fp, ...footprint].map((p) => Math.hypot(p.x - topTarget.x, p.z - topTarget.z)))
     : ringRadius
@@ -396,6 +439,7 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
   for (const n of nodes) {
     n.end = n.p.clone()
     if (opt.issueOnly) n.issues = n.peer ? EMPTY_ISSUES : issuesOf(n.n)
+    if (isRed(n)) n.r *= RED_SCALE
   }
   return { nodes, links, cross, target, dist, topTarget, topRadius, ringCenter, ringRadius, pagers, path, dial }
 }
@@ -447,12 +491,24 @@ interface Built {
 const ENTER_MS = 650, EXIT_MS = 420
 const easeOut = (k: number) => 1 - Math.pow(1 - k, 3)
 
+/** 紅點（斷線、連線率 < 90%）用大小和實心凸顯；其他節點維持白底外圈。 */
+const RED_SCALE = 1.4
+function isRed(p: PN) {
+  if (p.peer) return false
+  if (p.issues) return p.n.kind === 'meter' ? p.issues.offlineMeters > 0 : p.issues.offlineDcus + p.issues.offlineMeters > 0
+  return p.n.health === 'off' || p.n.health === 'alert'
+}
+
 function nodeTexOf(p: PN) {
   const n = p.n
-  const mark = p.issues
+  const red = isRed(p)
+  const markOf = p.issues
     ? p.issues.offlineMeters && n.kind === 'meter' ? 'alarm' : p.issues.inbound && n.kind === 'meter' ? 'in' : ''
     : n.health === 'none' ? 'none' : n.cross ? n.cross.dir : n.health === 'off' || n.health === 'alert' ? 'alarm' : ''
-  let fill = '#ffffff', stroke = p.issues ? issueColor(p.issues) : RADIAL_COLORS[n.health]
+  // 實心紅點本身就是警示，不再疊中間的小紅點；跨台箭頭保留。
+  const mark = red && markOf === 'alarm' ? '' : markOf
+  let stroke = p.issues ? issueColor(p.issues) : RADIAL_COLORS[n.health]
+  let fill = red ? stroke : '#ffffff'
   if (p.focus) { fill = PATH_BLUE; stroke = '#1e3a8a' }
   if (p.ghost) { fill = mixBg(fill, 0.5); stroke = mixBg(stroke, 0.55) }
   return discTex(fill, stroke, mark as Parameters<typeof discTex>[2])
@@ -606,14 +662,14 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
       el.appendChild(name)
       for (const text of sub) {
         const detail = document.createElement('i')
-        detail.style.color = p.issues ? (text.startsWith('它台連入') ? CROSS : p.peer ? '#546762' : RADIAL_COLORS.off) : RADIAL_COLORS[n.health]
+        detail.style.color = p.issues ? (text.startsWith('它台連入') ? CROSS : p.peer ? '#5b6068' : STATUS_TEXT.off) : STATUS_TEXT[n.health]
         detail.textContent = text
         el.appendChild(detail)
       }
       label = new CSS2DObject(el)
       label.center.set(0.5, 0)
       label.renderOrder = p.focus ? 2 : p.path ? 1 : 0
-      const origin = p.par ? byKey.get(p.par)?.p ?? p.ring?.c : undefined
+      const origin = p.labelFrom ?? (p.par ? byKey.get(p.par)?.p ?? p.ring?.c : undefined)
       group.add(label); labels.push({ object: label, radius: p.r, context, origin })
     }
     follow.push({ p, s, extras, label, born, from, arc })
@@ -743,8 +799,9 @@ const recenter = (engine: Engine, layout: Layout, view: ConeView) => {
   const topDistance = Math.max(96, layout.topRadius / (Math.tan(Math.PI / 12) * aspect * 0.74) - LEVEL_H)
   const topTarget = layout.topTarget.clone()
   // 電表轉盤在底部，俯視時把同一圈投影到它上方。
-  if (layout.dial) topTarget.z += layout.ringRadius * 0.26
-  const distance = view === 'top' ? topDistance * (layout.dial ? 1.17 : 1) : layout.dist
+  const meterFocus = !!layout.dial && layout.dial.si >= 0
+  if (meterFocus) topTarget.z += layout.ringRadius * 0.26
+  const distance = view === 'top' ? topDistance * (meterFocus ? 1.17 : 1) : layout.dist
   engine.flyTo(view === 'top' ? topTarget : layout.target, distance, VIEW_DIR[view])
 }
 
@@ -801,11 +858,14 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   const dial = L.dial
   const focus = L.nodes.find((p) => p.focus)
   const currentIssues = focus?.issues ?? EMPTY_ISSUES
-  useEffect(() => { eng.current?.setMeterFocus(!!dial) }, [dial])
+  const meterFocus = !!dial && dial.si >= 0
+  useEffect(() => { eng.current?.setMeterFocus(meterFocus) }, [meterFocus])
   const spin = (d: number) => {
     if (!dial) return
     const n = dial.items.length
-    onPick(dial.items[(((dial.si + d) % n) + n) % n].pick)
+    // DCU 層：從指針所在的正中往左右各取最近一顆
+    const j = dial.si >= 0 ? dial.si + d : d > 0 ? Math.ceil(dialMid(n)) : Math.floor(dialMid(n))
+    onPick(dial.items[((j % n) + n) % n].pick)
   }
   useEffect(() => {
     const p = hoverCity ? L.nodes.find((x) => x.n.kind === 'city' && x.n.key === hoverCity && !x.ghost) : undefined
@@ -917,11 +977,11 @@ type DialHoldSource = number | 'ArrowLeft' | 'ArrowRight'
 
 export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d: number) => void; onPick: (p: Partial<Selection>) => void }) {
   const { items, si, dcu } = dial
-  const n = items.length, cur = items[si]
+  const n = items.length, cur = si >= 0 ? items[si] : null
   const c = DIAL / 2
   // 轉盤角度累加，換選取時走最短方向（跟 3D 圈的轉向一致）
   const rot = useRef<{ dcu: string; deg: number } | null>(null)
-  const target = (si / n) * 360
+  const target = ((si >= 0 ? si : dialMid(n)) / n) * 360
   let deg = target
   if (rot.current && rot.current.dcu === dcu.key) deg = rot.current.deg + ((((target - rot.current.deg) % 360) + 540) % 360) - 180
   rot.current = { dcu: dcu.key, deg }
@@ -982,7 +1042,7 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
     if (now - lastWheel.current < 160 || Math.abs(e.deltaY) < 2) return
     lastWheel.current = now; onSpin(e.deltaY > 0 ? 1 : -1)
   }
-  const col = TIER[cur.health]
+  const col = cur ? STATUS_TEXT[cur.health] : CC.sub
   const btn = 'absolute bottom-3 h-10 w-10 grid place-items-center rounded-full border bg-white hover:bg-slate-50 shadow-sm touch-none'
   return (
     <div className="absolute -translate-x-1/2 bottom-0 z-10 select-none"
@@ -1000,7 +1060,7 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
                   <title>{`${m.key}・${m.sub}`}</title>
                   <line x1={c + sx * (DIAL_R - 18)} y1={c + sy * (DIAL_R - 18)} x2={c + sx * (DIAL_R - 10)} y2={c + sy * (DIAL_R - 10)} stroke="#94a3b8" />
                   <circle cx={c + sx * DIAL_R} cy={c + sy * DIAL_R} r={13} fill="transparent" />
-                  <circle cx={c + sx * DIAL_R} cy={c + sy * DIAL_R} r={on ? 8.5 : 5.6} fill={on ? PATH_BLUE : TIER[m.health]}
+                  <circle cx={c + sx * DIAL_R} cy={c + sy * DIAL_R} r={on ? 8.5 : m.health === 'off' || m.health === 'alert' ? 5.6 * RED_SCALE : 5.6} fill={on ? PATH_BLUE : TIER[m.health]}
                     stroke={m.cross ? CROSS : on ? '#1e3a8a' : '#fff'} strokeWidth={m.cross ? 2.4 : 1.4} />
                 </g>
               )
@@ -1011,11 +1071,17 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
         </svg>
         {/* 讀數 */}
         <div className="absolute left-0 right-0 text-center leading-tight pointer-events-none" style={{ bottom: 16 }}>
-          <div className="text-[12.5px]" style={{ color: CC.sub }}>{dcu.key}・第 <span className="cc-num">{si + 1}/{n}</span> 具</div>
-          <div className="cc-num text-[21px] font-bold mt-1" style={{ color: '#1d4ed8' }}>{cur.key}</div>
-          <div className="text-[13.5px] mt-1 whitespace-nowrap" style={{ color: col === TIER.none ? CC.sub : col }}>
-            {cur.sub}{cur.cross && <b className="ml-1" style={{ color: CROSS }}>{cur.cross.dir === 'out' ? '↗連入它台' : '↙它台連入'}</b>}
-          </div>
+          {cur ? <>
+            <div className="text-[12.5px]" style={{ color: CC.sub }}>{dcu.key}・第 <span className="cc-num">{si + 1}/{n}</span> 具</div>
+            <div className="cc-num text-[21px] font-bold mt-1" style={{ color: '#1d4ed8' }}>{cur.key}</div>
+            <div className="text-[13.5px] mt-1 whitespace-nowrap" style={{ color: cur?.health === 'none' ? CC.sub : col }}>
+              {cur.sub}{cur.cross && <b className="ml-1" style={{ color: CROSS }}>{cur.cross.dir === 'out' ? '↗連入它台' : '↙它台連入'}</b>}
+            </div>
+          </> : <>
+            <div className="text-[12.5px]" style={{ color: CC.sub }}>{dcu.key}・共 <span className="cc-num">{n}</span> 具</div>
+            <div className="text-[19px] font-bold mt-1" style={{ color: '#1d4ed8' }}>轉動選電表</div>
+            <div className="text-[13.5px] mt-1 whitespace-nowrap" style={{ color: CC.sub }}>點刻度直接進入該電表</div>
+          </>}
           <div className="text-[11px] mt-1.5" style={{ color: CC.sub }}>長按 ← → 連續切換，也可滾輪轉動</div>
         </div>
         {([-1, 1] as const).map((direction) => {
@@ -1151,8 +1217,8 @@ function ConeHelp() {
 }
 
 const LABEL_CSS = `
-.oc-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1c2b28; font-size: 12px;
-  padding: 2px 4px; border-radius: 3px; background: #f7f8f4; }
+.oc-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2329; font-size: 12px;
+  padding: 2px 4px; border-radius: 3px; background: #f7f2f3; }
 .oc-label b { display: block; font-weight: 600; }
 .oc-label i { display: block; font-style: normal; font-size: 10px; font-family: Rubik, sans-serif; }
 .oc-sm { font-size: 10px; }

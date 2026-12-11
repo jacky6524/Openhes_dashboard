@@ -13,8 +13,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { ChevronDown, CircleDot, Crosshair, Orbit } from 'lucide-react'
+import { ArrowLeft, ChevronDown, CircleDot, Crosshair, Orbit } from 'lucide-react'
+import { geoCentroid, geoMercator } from 'd3-geo'
 import { dcuById, type Dcu } from '@/data/dcuFleet'
+import { countiesGeoAll, type GeoFeature } from '@/data/geo/geo'
 import { dcuStat } from '@/data/dcuMetrics'
 import { officesOfCity, type Health, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS } from './ccTheme'
@@ -36,7 +38,7 @@ interface Props {
   workspace: OpsWorkspaceTools
 }
 
-const BG = '#f7f8f4'
+const BG = '#f7f2f3'
 const CROSS = '#7c3aed'
 const FOCUS = '#2563eb'
 const ALL_TIERS: Record<Health, boolean> = { normal: true, warn: true, alert: true, off: true, none: true }
@@ -54,12 +56,18 @@ const hash = (s: string, k = 0) => {
  * 版面
  * ===================================================================== */
 type Role = 'center' | 'child' | 'grand' | 'peer'
-interface DN { n: TN; p: THREE.Vector3; r: number; role: Role; par?: string; label: boolean; focus?: boolean; ringR?: number }
+interface DN { n: TN; p: THREE.Vector3; r: number; role: Role; par?: string; label: boolean; focus?: boolean; ringR?: number
+  /** 全台立體地圖上的縣市錨點：本身不畫，只承載標籤與點選 */
+  anchor?: boolean }
+/** 全台立體地圖的一個縣市塊：形狀已投影到場景座標，h＝擠出高度 */
+interface CountyBlock { key: string | null; shapes: THREE.Shape[]; rings: THREE.Vector2[][]; h: number; color: string }
 interface DLink { a: string; b: string; kind: 'tree' | 'grand' | 'actual' | 'owner'; alarm: boolean }
 interface DScene {
   key: string; center: TN; nodes: DN[]; links: DLink[]
   /** 全台層地面上的同心圓半徑 */
   floor: number[] | null
+  /** 全台層的立體縣市地圖（有值時取代同心圓） */
+  map: CountyBlock[] | null
   target: THREE.Vector3; dist: number; dir: THREE.Vector3
   dial: ConeDial | null
   /** 電表焦點：鎖住拖曳 */
@@ -99,6 +107,53 @@ function kidsOf(t: TN, sel: Selection): TN[] {
   return childrenOf(t, sel)
 }
 
+/* ---- 全台立體地圖 ---- */
+/** 地圖在場景中的寬高（台灣本島約 MAP_H 高） */
+const MAP_W = 230, MAP_H = 230
+/** 縣市塊高度：所有縣市同一底座，斷線越多越高（線性，最多的那一塊＝底座＋MAP_SPAN） */
+const MAP_BASE = 1.6, MAP_SPAN = 18
+/** 金門、連江離本島太遠，搬到本島西北側（場景座標） */
+const MAP_INSET: Record<string, [number, number]> = { 連江縣: [-92, -100], 金門縣: [-92, -62] }
+
+let COUNTIES: { name: string; shapes: THREE.Shape[]; rings: THREE.Vector2[][]; center: THREE.Vector2 }[] | null = null
+/** 縣市形狀投影一次後快取：x＝東西，y＝南北（往南為正，對應場景 z） */
+function countyFeatures() {
+  if (COUNTIES) return COUNTIES
+  const feats = countiesGeoAll().features
+  const main = feats.filter((f) => !(f.properties.name in MAP_INSET))
+  const proj = geoMercator().fitExtent([[-MAP_W / 2, -MAP_H / 2], [MAP_W / 2, MAP_H / 2]], { type: 'FeatureCollection', features: main } as never)
+  const polysOf = (f: GeoFeature): number[][][][] => f.geometry.type === 'Polygon' ? [f.geometry.coordinates] : f.geometry.coordinates
+  COUNTIES = feats.map((f) => {
+    const name = f.properties.name as string
+    const rings = polysOf(f).map((poly) => poly.map((ring) => {
+      const out: THREE.Vector2[] = []
+      for (const ll of ring) {
+        const [x, y] = proj(ll as [number, number])!
+        const last = out[out.length - 1]
+        if (!last || Math.hypot(last.x - x, last.y - y) > 0.35) out.push(new THREE.Vector2(x, y))
+      }
+      return out
+    }))
+    const [cx, cy] = proj(geoCentroid(f as never))!
+    const center = new THREE.Vector2(cx, cy)
+    // 離島：整塊平移到插圖位置
+    const inset = MAP_INSET[name]
+    if (inset) {
+      const dx = inset[0] - cx, dy = inset[1] - cy
+      rings.forEach((poly) => poly.forEach((ring) => ring.forEach((v) => { v.x += dx; v.y += dy })))
+      center.set(inset[0], inset[1])
+    }
+    // ExtrudeGeometry 在 XY 平面擠出，之後繞 X 轉 -90°：形狀的 (x, -y) 落在場景 (x, z)
+    const shapes = rings.filter((poly) => poly[0].length >= 3).map((poly) => {
+      const sh = new THREE.Shape(poly[0].map((v) => new THREE.Vector2(v.x, -v.y)))
+      for (const hole of poly.slice(1)) if (hole.length >= 3) sh.holes.push(new THREE.Path(hole.map((v) => new THREE.Vector2(v.x, -v.y))))
+      return sh
+    })
+    return { name, shapes, rings: rings.map((poly) => poly[0]), center }
+  })
+  return COUNTIES
+}
+
 function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolean>): DScene {
   const flat = dim === '2d'
   const path = pathOf(sel)
@@ -107,28 +162,21 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
   const shown = (t: TN, keep = false) => keep || tiers[t.health]
   const nodes: DN[] = [], links: DLink[] = []
 
-  // ---- 全台：縣市球體＋同心橢圓 ----
+  // ---- 全台：立體縣市地圖，高度＝斷線 DCU 數 ----
   if (C.kind === 'root') {
-    const kids = childrenOf(C, sel).filter((c) => shown(c)).sort((a, b) => b.meters - a.meters)
-    const maxM = Math.max(1, ...kids.map((c) => c.meters))
-    const RADII = [40, 76, 112]
-    const sumR = RADII.reduce((a, b) => a + b)
-    const floor: number[] = []
-    let i = 0
-    RADII.forEach((R, k) => {
-      const cnt = k === RADII.length - 1 ? kids.length - i : Math.round((kids.length * R) / sumR)
-      const part = kids.slice(i, i + cnt); i += cnt
-      if (!part.length) return
-      floor.push(R)
-      part.forEach((c, j) => {
-        const a = (j / part.length) * Math.PI * 2 + k * 0.9 + 0.35
-        const r = 3.2 + 6.5 * Math.sqrt(c.meters / maxM)
-        nodes.push({ n: c, p: new THREE.Vector3(Math.sin(a) * R, flat ? 0 : r, Math.cos(a) * R), r, role: 'child', label: true })
-      })
-    })
-    const maxR = floor[floor.length - 1] ?? 60
-    return { key: 'root', center: C, nodes, links, floor, target: new THREE.Vector3(0, 0, 0), dist: maxR * (flat ? 4.2 : 3.1),
-      dir: flat ? TOP_DIR : new THREE.Vector3(0, 0.6, 1).normalize(), dial: null, locked: false, flat }
+    const all = childrenOf(C, sel)
+    const byName = new Map(all.map((c) => [c.label, c]))
+    const maxBad = Math.max(1, ...all.map((c) => c.bad ?? 0))
+    const map: CountyBlock[] = []
+    for (const f of countyFeatures()) {
+      const c = byName.get(f.name)
+      const on = !!c && shown(c)
+      const h = on ? MAP_BASE + MAP_SPAN * ((c!.bad ?? 0) / maxBad) : MAP_BASE * 0.5
+      map.push({ key: on ? c!.key : null, shapes: f.shapes, rings: f.rings, h, color: on ? RADIAL_COLORS[c!.health] : '#d5dbe2' })
+      if (on) nodes.push({ n: c!, p: new THREE.Vector3(f.center.x, flat ? 0 : h, f.center.y), r: 3, role: 'child', label: true, anchor: true })
+    }
+    return { key: 'root', center: C, nodes, links, floor: null, map, target: new THREE.Vector3(0, 0, 0), dist: MAP_H * (flat ? 2.3 : 2.05),
+      dir: flat ? TOP_DIR : new THREE.Vector3(0, 0.9, 1).normalize(), dial: null, locked: false, flat }
   }
 
   // 區處：DCU 多時先分行政區；選了行政區時，中心換成該行政區
@@ -175,7 +223,7 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
     })
     const fp = si >= 0 ? pos.get(kids[si].key)! : null
     return {
-      key: C.key, center: C, nodes, links, floor: null,
+      key: C.key, center: C, nodes, links, floor: null, map: null,
       target: fp ? fp.clone() : new THREE.Vector3(0, y / 2, 0),
       dist: fp ? 80 : Math.max(120, R * 3.4),
       dir: flat ? TOP_DIR : fp ? new THREE.Vector3(0, 0.42, 1).normalize() : new THREE.Vector3(0, 0.8, 1).normalize(),
@@ -212,11 +260,13 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
   })
   // 孫節點雲最遠約到 1.22×R1＋25：整團都要入鏡
   const ext = R1 * (flat ? 1 : 1.22) + 30
-  return { key: center.key, center, nodes, links, floor: null, target: new THREE.Vector3(0, 0, 0), dist: ext * (flat ? 3.4 : 3.3),
+  return { key: center.key, center, nodes, links, floor: null, map: null, target: new THREE.Vector3(0, 0, 0), dist: ext * (flat ? 3.4 : 3.3),
     dir: flat ? TOP_DIR : new THREE.Vector3(0, 0.85, 1).normalize(), dial: null, locked: false, flat }
 }
 
 /** 往上一層：區處若是該縣市唯一的區處，直接回全台（否則會被自動帶回同一個區處） */
+/** 第一次往下鑽時的返回提示：只顯示一次，幾秒後消失 */
+const BACK_HINT_KEY = 'openhes.drill.backHint', BACK_HINT_MS = 5000
 function upPick(sel: Selection): Partial<Selection> {
   const path = pathOf(sel)
   const F = path[path.length - 1]
@@ -232,12 +282,13 @@ function upPick(sel: Selection): Partial<Selection> {
 /* =====================================================================
  * 繪製
  * ===================================================================== */
-let GEO: { sphere: THREE.BufferGeometry; body: THREE.BufferGeometry; cap: THREE.BufferGeometry; ring: THREE.BufferGeometry } | null = null
+let GEO: { sphere: THREE.BufferGeometry; body: THREE.BufferGeometry; cap: THREE.BufferGeometry; ring: THREE.BufferGeometry; shadow: THREE.BufferGeometry } | null = null
 const geo = () => (GEO ??= {
   sphere: new THREE.SphereGeometry(1, 40, 20),
   body: new THREE.CylinderGeometry(1, 1, 1.5, 28),
   cap: new THREE.CylinderGeometry(1.04, 1.04, 0.24, 28),
   ring: new THREE.RingGeometry(1.12, 1.32, 48),
+  shadow: new THREE.PlaneGeometry(1, 1),
 })
 const isShared = (g: THREE.BufferGeometry) => !!GEO && Object.values(GEO).includes(g)
 
@@ -254,32 +305,70 @@ interface Item {
 const easeOut = (k: number) => 1 - Math.pow(1 - k, 3)
 const easeInOut = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2)
 
-function nodeObject(d: DN, mats: THREE.Material[]): { obj: THREE.Object3D; top: number } {
+/** 地面柔和陰影（取代縣市底下的狀態環）：中心淡灰往外透明 */
+let SHADOW: THREE.Texture | null = null
+const shadowTex = () => SHADOW ??= (() => {
+  const s = 128, c = document.createElement('canvas'); c.width = c.height = s
+  const g = c.getContext('2d')!
+  const grd = g.createRadialGradient(s / 2, s / 2, 0, s / 2, s / 2, s / 2)
+  grd.addColorStop(0, 'rgba(60,72,88,.32)'); grd.addColorStop(0.55, 'rgba(60,72,88,.12)'); grd.addColorStop(1, 'rgba(60,72,88,0)')
+  g.fillStyle = grd; g.fillRect(0, 0, s, s)
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace
+  return t
+})()
+
+/** 紅點（斷線、連線率 < 90%）放大，和立體樹一致 */
+const RED_SCALE = 1.25
+/** 資料柱高度（以節點半徑為單位）：線性比例，最矮 COL_MIN，電表最多的那根 COL_MIN + COL_SPAN */
+const COL_MIN = 0.3, COL_SPAN = 6
+/** 自發光比例：讓背光面不至於比標準色暗太多 */
+const SELF_LIT = 0.22
+
+/**
+ * 節點外觀：
+ * - 縣市：霧面球體，本體就是狀態標準色，底下一圈柔和陰影。
+ * - 區處、DCU：資料柱，柱身是狀態標準色，柱高＝電表數（同一層互相比較）。
+ * - 電表：沿用立體樹的圓點。
+ * share＝這個節點的電表數佔同層最多者的比例（0–1）。
+ */
+function nodeObject(d: DN, mats: THREE.Material[], share: number): { obj: THREE.Object3D; top: number } {
   const n = d.n, col = n.health === 'none' ? '#94a3b8' : RADIAL_COLORS[n.health]
+  const red = isAlarm(n)
   const g = new THREE.Group(), G = geo()
+  if (d.anchor) return { obj: g, top: 0 }
+  const shadow = (w: number, y: number) => {
+    const sm = new THREE.MeshBasicMaterial({ map: shadowTex(), transparent: true, depthWrite: false })
+    const sh = new THREE.Mesh(G.shadow, sm); sh.rotation.x = -Math.PI / 2; sh.position.y = y; sh.scale.setScalar(w); g.add(sh); mats.push(sm)
+  }
   if (n.kind === 'city') {
-    const m = new THREE.MeshStandardMaterial({ color: new THREE.Color('#dde1e7').lerp(new THREE.Color(col), 0.1), roughness: 0.35, metalness: 0.05, transparent: true })
-    g.add(new THREE.Mesh(G.sphere, m)); mats.push(m)
-    const rm = new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false })
-    const ring = new THREE.Mesh(G.ring, rm); ring.rotation.x = -Math.PI / 2; ring.position.y = -0.97; g.add(ring); mats.push(rm)
-    return { obj: g, top: 1 }
+    const k = red ? RED_SCALE : 1
+    const m = new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: SELF_LIT, roughness: 0.8, metalness: 0, transparent: true })
+    const ball = new THREE.Mesh(G.sphere, m); ball.scale.setScalar(k); ball.position.y = k - 1; g.add(ball); mats.push(m)
+    shadow(2.6 * k, -0.98)
+    return { obj: g, top: 2 * k - 1 }
   }
   if (n.kind === 'meter') {
     const mark = n.health === 'none' ? 'none' : n.cross ? n.cross.dir : ''
-    const m = new THREE.SpriteMaterial({ map: discTex(d.focus ? FOCUS : '#ffffff', d.focus ? '#1e3a8a' : col, mark as Parameters<typeof discTex>[2]), transparent: true, alphaTest: 0.3, fog: true })
-    const s = new THREE.Sprite(m); s.scale.setScalar(2 / 0.84); g.add(s); mats.push(m)
+    const m = new THREE.SpriteMaterial({ map: discTex(d.focus ? FOCUS : red ? col : '#ffffff', d.focus ? '#1e3a8a' : col, mark as Parameters<typeof discTex>[2]), transparent: true, alphaTest: 0.3, fog: true })
+    const s = new THREE.Sprite(m); s.scale.setScalar((2 / 0.84) * (red && !d.focus ? RED_SCALE : 1)); g.add(s); mats.push(m)
     return { obj: g, top: 1 }
   }
-  // 縣市以外的非電表節點：深色圓柱，頂蓋顏色＝連線分級（參考稿的熱力站）
-  const bm = new THREE.MeshStandardMaterial({ color: d.role === 'center' ? '#1b2433' : '#2b3646', roughness: 0.42, metalness: 0.35, transparent: true })
-  const body = new THREE.Mesh(G.body, bm); g.add(body); mats.push(bm)
-  const cm = new THREE.MeshBasicMaterial({ color: d.role === 'peer' ? CROSS : col, transparent: true })
-  const cap = new THREE.Mesh(G.cap, cm); cap.position.y = 0.78; g.add(cap); mats.push(cm)
+  // 區處、DCU：資料柱。底部固定在 y＝-0.75，往上長。
+  const body = d.role === 'peer' ? CROSS : col
+  const w = red ? RED_SCALE : 1
+  // 下一層的預覽柱壓低，主角仍是目前這一層
+  const h = COL_MIN + COL_SPAN * (d.role === 'grand' ? 0.4 : 1) * Math.max(0, Math.min(1, share))
+  const bm = new THREE.MeshStandardMaterial({ color: body, emissive: body, emissiveIntensity: SELF_LIT, roughness: 0.78, metalness: 0, transparent: true })
+  const bar = new THREE.Mesh(G.body, bm); bar.scale.set(w, h / 1.5, w); bar.position.y = -0.75 + h / 2; g.add(bar); mats.push(bm)
+  // 頂面淡一階，看得出柱頂
+  const cm = new THREE.MeshBasicMaterial({ color: new THREE.Color(body).lerp(new THREE.Color('#ffffff'), 0.35), transparent: true })
+  const cap = new THREE.Mesh(G.cap, cm); cap.scale.set(w, 0.5, w); cap.position.y = -0.75 + h + 0.06; g.add(cap); mats.push(cm)
+  shadow(2.8 * w, -0.74)
   if (d.role === 'center' || d.role === 'peer') {
     const rm = new THREE.MeshBasicMaterial({ color: d.role === 'peer' ? CROSS : FOCUS, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false })
-    const ring = new THREE.Mesh(G.ring, rm); ring.rotation.x = -Math.PI / 2; ring.position.y = -0.74; ring.scale.setScalar(1.25); g.add(ring); mats.push(rm)
+    const ring = new THREE.Mesh(G.ring, rm); ring.rotation.x = -Math.PI / 2; ring.position.y = -0.72; ring.scale.setScalar(1.25 * w); g.add(ring); mats.push(rm)
   }
-  return { obj: g, top: 0.95 }
+  return { obj: g, top: -0.75 + h + 0.2 }
 }
 
 interface Built {
@@ -291,6 +380,8 @@ interface Built {
   collapse: (now: number, dur: number) => void
   hot: (key: string | null) => void
   posOf: (key: string) => THREE.Vector3 | undefined
+  /** 立體地圖的縣市塊（射線點選） */
+  pickables: THREE.Object3D[]
 }
 
 type Enter = 'still' | 'burst' | 'fadeIn' | 'morph'
@@ -315,10 +406,39 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
     }
   }
 
+  // 全台立體地圖：每個縣市擠出成塊，頂面＝狀態色、側面深一階、頂緣白線分界
+  const mapParts: { key: string | null; mesh: THREE.Mesh; top: THREE.MeshStandardMaterial; fade: THREE.Material[]; base: number[] }[] = []
+  const pickables: THREE.Object3D[] = []
+  if (S.map) {
+    // 底圖格線由畫布背景提供，這裡不再疊一層透視格線
+    for (const b of S.map) {
+      const geom = new THREE.ExtrudeGeometry(b.shapes, { depth: b.h, bevelEnabled: false })
+      const top = new THREE.MeshStandardMaterial({ color: b.color, emissive: b.color, emissiveIntensity: SELF_LIT, roughness: 0.8, metalness: 0, transparent: true })
+      const side = new THREE.MeshStandardMaterial({ color: new THREE.Color(b.color).lerp(new THREE.Color('#33404f'), 0.22), roughness: 0.85, metalness: 0, transparent: true })
+      const mesh = new THREE.Mesh(geom, [top, side]); mesh.rotation.x = -Math.PI / 2
+      mesh.userData.key = b.key
+      group.add(mesh)
+      const fade: THREE.Material[] = [top, side]
+      for (const ring of b.rings) {
+        const lm = new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.95 })
+        const line = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(ring.map((v) => new THREE.Vector3(v.x, 0, v.y))), lm)
+        line.position.y = b.h + 0.04; line.userData.top = b.h + 0.04
+        mesh.userData.lines = [...(mesh.userData.lines ?? []), line]
+        group.add(line); fade.push(lm)
+      }
+      allMats.push(...fade)
+      if (b.key) pickables.push(mesh)
+      mapParts.push({ key: b.key, mesh, top, fade, base: fade.map((m) => m.opacity) })
+    }
+  }
+
   const byKey = new Map(S.nodes.map((d) => [d.n.key, d]))
+  // 柱高以同一場景、同一類型中電表最多的節點為基準
+  const maxMeters = new Map<string, number>()
+  for (const d of S.nodes) maxMeters.set(d.n.kind, Math.max(maxMeters.get(d.n.kind) ?? 0, d.n.meters))
   for (const d of S.nodes) {
     const mats: THREE.Material[] = []
-    const { obj, top } = nodeObject(d, mats)
+    const { obj, top } = nodeObject(d, mats, d.n.meters / Math.max(1, maxMeters.get(d.n.kind) ?? 1))
     group.add(obj)
     const base = mats.map((m) => m.opacity)
     allMats.push(...mats)
@@ -457,6 +577,19 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
       apply(it, keepIt ? 1 : sceneA * (collapseAt ? 1 - ck : 1))
       if (it.label) it.label.element.style.visibility = it.scale < 0.7 ? 'hidden' : 'visible'
     }
+    // 立體地圖：進場時從地面長高，淡入淡出跟著場景
+    if (mapParts.length) {
+      const rise = moving ? easeOut(Math.min(1, Math.max(0, (now - t0) / DUR))) : 1
+      if (rise < 1) busy = true
+      const a = sceneA * (collapseAt ? 1 - ck : 1)
+      for (const m of mapParts) {
+        const k = 0.04 + 0.96 * rise * (collapseAt ? 1 - ck : 1)
+        m.mesh.scale.z = k
+        for (const line of m.mesh.userData.lines as THREE.Object3D[]) line.position.y = line.userData.top * k
+        m.fade.forEach((mt, i) => { mt.opacity = m.base[i] * a })
+        m.mesh.visible = a > 0.01
+      }
+    }
     if (collapseAt && ck < 1) busy = true
     lineMats.forEach((m, i) => { m.opacity = lineBase[i] * sceneA * (collapseAt ? 1 - ck : 1) })
     writeLines()
@@ -470,7 +603,11 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
       fadeA = { from: curA, to, t0: now, dur, keep: keepKey, started: true }
     },
     collapse(now, dur) { for (const it of items.values()) it.from = it.cur.clone(); collapseAt = { t0: now, dur } },
-    hot(key) { hotKey = key },
+    hot(key) {
+      hotKey = key
+      for (const m of mapParts) m.top.emissiveIntensity = m.key && m.key === key ? SELF_LIT + 0.3 : SELF_LIT
+    },
+    pickables,
     posOf(key) { return items.get(key)?.cur },
   }
   return b
@@ -547,11 +684,19 @@ function createEngine(host: HTMLDivElement): Engine {
   // 螢幕空間挑選
   const v = new THREE.Vector3()
   const labelOrigin = new THREE.Vector3()
+  const ray = new THREE.Raycaster()
   const placeLabel = createOutwardLabelLayout(camera, resolution)
   const pickAt = (cx: number, cy: number): Item | null => {
     if (!cur || pending) return null
     const rect = renderer.domElement.getBoundingClientRect()
     const x = cx - rect.left, y = cy - rect.top
+    // 立體地圖：直接用射線打縣市塊
+    if (cur.pickables.length) {
+      ray.setFromCamera(new THREE.Vector2((x / rect.width) * 2 - 1, -(y / rect.height) * 2 + 1), camera)
+      const hit = ray.intersectObjects(cur.pickables, false)[0]
+      const it = hit ? cur.items.get(hit.object.userData.key as string) : undefined
+      if (it && it.alpha >= 0.5) return it
+    }
     const f = rect.height / 2 / Math.tan((camera.fov * Math.PI) / 360)
     let best: Item | null = null, bestS = Infinity
     for (const it of cur.items.values()) {
@@ -750,9 +895,47 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
   }, [path, sel.district])
   const pathDcu = path.find((x) => x.kind === 'dcu')?.key ?? null
 
+  // 回上一層：返回鈕、Esc，以及第一次往下鑽時的提示
+  const atRoot = path.length === 1
+  const up = atRoot ? null : upPick(sel)
+  const upName = up ? (() => { const t = pathOf({ ...sel, ...up }); const u = t[t.length - 1]; return u.kind === 'root' ? '全台' : u.kind === 'meter' ? u.key : u.label })() : ''
+  const goUp = () => { if (up) onPick(up) }
+  const goUpRef = useRef(goUp); goUpRef.current = goUp
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const t = e.target as HTMLElement | null
+      if (t && (t.closest('input, textarea, select, [contenteditable="true"]') || t.closest('[aria-expanded="true"]'))) return
+      goUpRef.current()
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+  const [backHint, setBackHint] = useState(false)
+  useEffect(() => {
+    if (atRoot || backHint) return
+    let seen = false
+    try { seen = localStorage.getItem(BACK_HINT_KEY) === '1'; localStorage.setItem(BACK_HINT_KEY, '1') } catch { /* 無痕模式：每次都提示 */ }
+    if (seen) return
+    setBackHint(true)
+  }, [atRoot]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!backHint) return
+    const id = setTimeout(() => setBackHint(false), BACK_HINT_MS)
+    return () => clearTimeout(id)
+  }, [backHint])
+  const back = up && (
+    <span className="dr-back-wrap">
+      <button type="button" className="dr-back" onClick={() => { setBackHint(false); goUp() }} title="回上一層（Esc）" aria-keyshortcuts="Escape">
+        <ArrowLeft size={14} />回 {upName}
+      </button>
+      {backHint && <span className="dr-back-hint" role="status">點這裡或按 Esc 回上一層</span>}
+    </span>
+  )
+
   return (
-    <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs}
-      help={<div className="space-y-2"><p>點選節點鑽進下一層，點中心或層級路徑可返回。</p><p>在探索視角拖曳旋轉、滾輪縮放，或按「俯視」從正上方查看。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
+    <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs} back={back}
+      help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回。</p><p>在探索視角拖曳旋轉、滾輪縮放，或按「俯視」從正上方查看。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
       camera={<SlidingMenu label="立體鑽取視角" className="cone-view-switch">
         <button type="button" data-menu-item="" aria-pressed={dim === '3d'} onClick={() => onDim('3d')}><Orbit size={14} />探索</button>
         <button type="button" data-menu-item="" aria-pressed={dim === '2d'} onClick={() => onDim('2d')}><CircleDot size={14} />俯視</button>
@@ -789,8 +972,8 @@ function Legend({ tiers, onTiers, root, hasDial }: { tiers: Record<Health, boole
       <details className="cone-legend">
         <summary>圖例 <ChevronDown size={13} /></summary>
         {root
-          ? <div className={row}><i className="w-3 h-3 rounded-full" style={{ background: 'radial-gradient(circle at 35% 30%, #fff, #b8bec8)' }} />縣市（大小＝電表數）</div>
-          : <div className={row}><i className="w-2.5 h-3 rounded-[2px] relative" style={{ background: '#2b3646' }}><b className="absolute -top-px left-0 right-0 h-[3px] rounded-[2px]" style={{ background: RADIAL_COLORS.normal }} /></i>區處／DCU</div>}
+          ? <div className={row}><i className="w-3 h-3 rounded-full" style={{ background: RADIAL_COLORS.normal }} />縣市（顏色＝狀態，高度＝斷線 DCU 數）</div>
+          : <div className={row}><span className="flex items-end gap-[2px] h-3"><i className="w-1.5 h-1.5 rounded-[1px]" style={{ background: RADIAL_COLORS.normal }} /><i className="w-1.5 h-3 rounded-[1px]" style={{ background: RADIAL_COLORS.warn }} /></span>區處／DCU（柱高＝電表數）</div>}
         <div className={row}><i className="w-3 h-3 rounded-full border-2 bg-white" style={{ borderColor: RADIAL_COLORS.normal }} />電表</div>
         <div className={row}><span className="dr-badge" style={{ position: 'static', transform: 'none' }}>3</span>底下斷線數</div>
         <div className={row}><i className="w-4 h-[2px]" style={{ background: CROSS }} />跨台連線</div>
@@ -801,7 +984,7 @@ function Legend({ tiers, onTiers, root, hasDial }: { tiers: Record<Health, boole
 
 const LABEL_CSS = `
 .dr-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2937; font-size: 11.5px;
-  padding: 2px 4px; border-radius: 3px; background: rgba(247,248,244,.94); }
+  padding: 2px 4px; border-radius: 3px; background: rgba(247,242,243,.94); }
 .dr-label b { display: block; font-weight: 600; }
 .dr-label i { display: block; font-style: normal; font-size: 10.5px; color: #64748b; }
 .dr-label em { font-style: normal; font-weight: 700; color: #ef4444; }

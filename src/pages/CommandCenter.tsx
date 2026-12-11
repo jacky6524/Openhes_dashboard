@@ -175,7 +175,7 @@ function CommandCenterBody() {
       <style>{CC_STYLE}</style>
 
       {/* ---- 標題列 ---- */}
-      <div className="cc-toolbar flex items-center gap-4 px-5 h-14 shrink-0" style={{ borderBottom: `1px solid ${CC.line}`, background: CC.headBg }}>
+      <div className="cc-toolbar flex items-center gap-4 px-5 h-14 shrink-0" style={{ borderBottom: `var(--cc-head-rule, 1px solid ${CC.line})`, background: CC.headBg }}>
         <div className="cc-toolbar-title flex items-baseline gap-3">
           <span className="text-[20px] font-bold tracking-[4px]" style={{ textShadow: CC.glow }}>AMI 戰情室</span>
           <span className="text-xs" style={{ color: CC.sub }}>縣市 › 區處 › DCU › 電表　分層瀏覽</span>

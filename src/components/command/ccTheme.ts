@@ -1,8 +1,16 @@
 /** 戰情室專用配色 */
 import type { Health } from '@/data/commandCenter'
 
+/** 操作版提示標準色（紅＝異常／斷線、綠＝正常、黃＝注意） */
+export const STATUS = { red: '#DE1A1A', green: '#9DD39F', yellow: '#FDC700' } as const
+
+/** 操作版圖形用色：圓點、連線、色塊、圖例一律用標準色 */
 export const RADIAL_COLORS: Record<Health, string> = {
-  normal: '#267457', warn: '#8b5e19', alert: '#b33a29', off: '#8f2341', none: '#647170',
+  normal: STATUS.green, warn: STATUS.yellow, alert: STATUS.red, off: STATUS.red, none: '#647170',
+}
+/** 操作版文字用色：淺綠、亮黃在淺底上當字讀不清，文字改用同色相的深色；紅色維持標準色 */
+export const STATUS_TEXT: Record<Health, string> = {
+  normal: '#357F38', warn: '#8A6A00', alert: STATUS.red, off: STATUS.red, none: '#647170',
 }
 
 export const HC: Record<Health, string> = {

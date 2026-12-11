@@ -11,7 +11,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { DCUS, cityStats, metersExpectedAll } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { dcuHealth, meterHealth, officeLabel, officesOfCity, type Health, type Selection } from '@/data/commandCenter'
-import { CC, RADIAL_COLORS } from './ccTheme'
+import { CC, RADIAL_COLORS, STATUS, STATUS_TEXT } from './ccTheme'
 import type { HoverInfo } from './types'
 
 interface Props {
@@ -22,7 +22,7 @@ interface Props {
 }
 
 /** 連線顏色分級（白底維運慣例：綠／黃／紅／暗紅） */
-export const TIER: Record<Health, string> = { normal: '#16a34a', warn: '#f59e0b', alert: '#ef4444', off: '#7f1d1d', none: '#cbd5e1' }
+export const TIER: Record<Health, string> = { normal: STATUS.green, warn: STATUS.yellow, alert: STATUS.red, off: STATUS.red, none: '#cbd5e1' }
 export const TIER_LABEL: [Health, string][] = [['normal', '≥ 97%'], ['warn', '90–97%'], ['alert', '< 90%'], ['off', '斷線']]
 /** 節點灰階：狀態越差越深 */
 const NODE_FILL: Record<Health, string> = { normal: '#eaf1ff', warn: '#cfd5de', alert: '#8e97a6', off: '#3f4654', none: '#f8fafc' }
@@ -176,7 +176,7 @@ export function OpsTree({ sel, onPick, onHover, hoverCity }: Props) {
               <circle r={L.row.r} fill={on ? '#2563eb' : NODE_FILL[n.health]} stroke={on ? '#1d4ed8' : NODE_STROKE[n.health]} strokeWidth={1.4}
                 strokeDasharray={n.health === 'none' ? '3 2' : undefined} />
               <text y={L.row.r + 14} textAnchor="middle" fontSize={i === 4 ? 10 : 11.5} fill={CC.text} fontWeight={on ? 700 : 400}>{n.label}</text>
-              <text y={L.row.r + 27} textAnchor="middle" fontSize={10} fill={RADIAL_COLORS[n.health]} className="cc-num">{n.sub}</text>
+              <text y={L.row.r + 27} textAnchor="middle" fontSize={10} fill={STATUS_TEXT[n.health]} className="cc-num">{n.sub}</text>
             </g>
           )
         }))}
