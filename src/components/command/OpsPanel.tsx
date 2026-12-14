@@ -1,7 +1,7 @@
 /**
  * 操作版的直式範圍指標與可展開的地圖、排行和告警。
  */
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type CSSProperties } from 'react'
 import { AlertTriangle, Unplug } from 'lucide-react'
 import { dcuById, meterById } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
@@ -44,7 +44,7 @@ export function OpsScopeSummary({ sel, kpi }: Pick<Props, 'sel' | 'kpi'>) {
   ]
 
   return (
-    <section aria-label="目前範圍指標" className="cone-inline-summary">
+    <section key={title} aria-label="目前範圍指標" className="cone-inline-summary ed-stagger">
       <div className="cone-summary-heading">
         <h2 className="text-[15px] font-bold truncate" title={title}>{title}</h2>
         <span className="text-[11.5px] shrink-0" style={{ color: CC.sub }}>{level}層級</span>
@@ -87,14 +87,13 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
   ]
   return (
     <>
-      {/* 全台：台灣地圖；其他層：趨勢圖；電表：明細 */}
+      {/* 每一層都保留台灣地圖；縣市以下再加趨勢圖，電表層加明細 */}
+      <div className="ops-scope-map pt-3 shrink-0 flex flex-col" data-compact={sel.city ? '' : undefined}>
+        <div className="text-[12.5px] font-semibold mb-1">縣市 DCU 連線率</div>
+        <MiniTaiwanMap light palette={RADIAL_COLORS} selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
+      </div>
       {sel.meterId ? <MeterDetail id={sel.meterId} />
-        : !sel.city ? (
-          <div className="ops-scope-map pt-3 shrink-0 flex flex-col">
-            <div className="text-[12.5px] font-semibold mb-1">縣市 DCU 連線率</div>
-            <MiniTaiwanMap light palette={RADIAL_COLORS} selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
-          </div>
-        ) : <Trend seed={title} rate={sel.dcuId ? kpi.meterRate : kpi.dcuRate} caption={sel.dcuId ? '電表連線率' : 'DCU 連線率'} />}
+        : sel.city ? <Trend seed={title} rate={sel.dcuId ? kpi.meterRate : kpi.dcuRate} caption={sel.dcuId ? '電表連線率' : 'DCU 連線率'} /> : null}
 
       {/* 頁籤表格 */}
       <SlidingMenu label="戰情摘要" className="mt-3 shrink-0 text-[12.5px]">
@@ -154,9 +153,11 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
     for (let i = 0; i < n; i++) { out.unshift(Math.min(100, Math.max(0, v))); v += (rnd() - 0.5) * 2.4 + (rate - v) * 0.15 }
     return out
   }, [seed, span, rate, n])
-  const W = 304, H = 96, lo = Math.floor(Math.min(...pts) - 1), hi = Math.min(100, Math.ceil(Math.max(...pts) + 1))
-  const x = (i: number) => 26 + (i / (n - 1)) * (W - 30), y = (v: number) => 6 + (1 - (v - lo) / Math.max(1, hi - lo)) * (H - 22)
-  const line = pts.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)} ${y(v).toFixed(1)}`).join('')
+  const W = 304, H = 104, lo = Math.floor(Math.min(...pts) - 1), hi = Math.min(100, Math.ceil(Math.max(...pts) + 1))
+  const x = (i: number) => 26 + (i / Math.max(1, n - 1)) * (W - 34), y = (v: number) => 10 + (1 - (v - lo) / Math.max(1, hi - lo)) * (H - 40)
+  // 最低的 3 點（彼此至少隔 3 格）標數字
+  const lows: number[] = []
+  for (const i of [...pts.keys()].sort((a, b) => pts[a] - pts[b])) { if (lows.every((j) => Math.abs(j - i) >= 3)) lows.push(i); if (lows.length === 3) break }
   const labels = { 週: ['一', '二', '三', '四', '五', '六', '日'], 月: Array.from({ length: 30 }, (_, i) => String(i + 1).padStart(2, '0')), 季: Array.from({ length: 13 }, (_, i) => `W${i + 1}`), 年: Array.from({ length: 12 }, (_, i) => `${i + 1}月`) }[span]
   const step = Math.ceil(n / 8)
   return (
@@ -169,15 +170,21 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
           ))}
         </SlidingMenu>
       </div>
-      <div className="text-[10.5px] mt-0.5" style={{ color: CC.sub }}>單位：%（示範資料）</div>
-      <svg width={W} height={H} className="block mt-1">
-        <defs><linearGradient id="tr-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={BLUE} stopOpacity=".32" /><stop offset="1" stopColor={BLUE} stopOpacity=".04" /></linearGradient></defs>
-        {[lo, (lo + hi) / 2, hi].map((v) => (
-          <g key={v}><line x1={26} x2={W - 4} y1={y(v)} y2={y(v)} stroke={CC.track} /><text x={22} y={y(v) + 3} textAnchor="end" fontSize={9} fill="#94a3b8" className="cc-num">{Math.round(v)}</text></g>
-        ))}
-        <path d={`${line}L${x(n - 1)} ${H - 16}L${x(0)} ${H - 16}Z`} fill="url(#tr-fill)" />
-        <path d={line} fill="none" stroke={BLUE} strokeWidth={1.4} />
-        {labels.map((l, i) => i % step === 0 || (i === n - 1 && (n - 1) % step >= step / 2) ? <text key={i} x={x(i)} y={H - 4} textAnchor="middle" fontSize={9} fill="#94a3b8" className="cc-num">{l}</text> : null)}
+      <div className="text-[11px] mt-0.5" style={{ color: CC.sub }}>一根細線一{span === '年' ? '個月' : span === '季' ? '週' : '天'} · 點＝連線率 · 最低 3 點標數字（示範資料）</div>
+      <svg key={span + seed} width={W} height={H} className="block mt-1 ed-chart">
+        {[lo, hi].map((v) => <text key={v} x={20} y={y(v) + 3} textAnchor="end" fontSize={10} fill={CC.sub} className="cc-num">{Math.round(v)}</text>)}
+        {pts.map((v, i) => {
+          const low = lows.includes(i), d = { animationDelay: `${i * (600 / n)}ms` }
+          return (
+            <g key={i}>
+              <line x1={x(i)} x2={x(i)} y1={6} y2={H - 18} stroke={CC.track} />
+              <line x1={x(i)} x2={x(i)} y1={y(v)} y2={y(v) + 16} stroke={low ? RED : CC.text} strokeWidth={1.2} className="ed-draw" style={d} />
+              <circle cx={x(i)} cy={y(v)} r={low ? 3.6 : 2.4} fill={low ? RED : BLUE} className="ed-grow" style={d} />
+              {low && <text x={x(i)} y={y(v) + 28} textAnchor="middle" fontSize={10} fontWeight={600} fill={RED} className="cc-num ed-fade" style={d}>{v.toFixed(1)}</text>}
+            </g>
+          )
+        })}
+        {labels.map((l, i) => i % step === 0 || (i === n - 1 && (n - 1) % step >= step / 2) ? <text key={'l' + i} x={x(i)} y={H - 4} textAnchor="middle" fontSize={10} fill={CC.sub} className="cc-num">{l}</text> : null)}
       </svg>
     </div>
   )
@@ -199,18 +206,18 @@ function RankTable({ rank, sel, onRank, palette }: { rank: Props['rank']; sel: S
       </thead>
       <tbody>
         {rank.rows.length === 0 && <tr><td colSpan={3} className="py-4 text-center" style={{ color: CC.sub }}>無資料</td></tr>}
-        {rank.rows.slice(0, 300).map((r) => {
+        {rank.rows.slice(0, 300).map((r, i) => {
           const on = r.key === sel.meterId || r.key === sel.dcuId
           const col = r.health === 'none' ? CC.sub : palette[r.health]
           return (
-            <tr key={r.key} onClick={() => onRank(r)} className="h-8 cursor-pointer hover:bg-slate-50" style={on ? { background: CC.fillOn } : undefined}>
+            <tr key={r.key} onClick={() => onRank(r)} className="h-8 cursor-pointer hover:bg-slate-50 ed-row" style={{ animationDelay: `${Math.min(i, 20) * 30}ms`, ...(on ? { background: CC.fillOn } : null) }}>
               <td className="truncate whitespace-nowrap pr-2">
                 <i className="inline-block w-1.5 h-1.5 rounded-full mr-1.5 align-middle" style={{ background: col }} />{r.name}
               </td>
               {meter ? <td className="text-center truncate whitespace-nowrap" style={{ color: CC.sub }}>{r.sub}</td> : (
                 <td>
                   <div className="flex items-center gap-1.5">
-                    <div className="flex-1 h-1.5 rounded-full" style={{ background: CC.track }}><div className="h-full rounded-full" style={{ width: `${(r.count / max) * 100}%`, background: BLUE }} /></div>
+                    <div className="ed-lolli flex-1" style={{ '--w': `${(r.count / max) * 100}%`, '--c': BLUE, animationDelay: `${Math.min(i, 20) * 30}ms` } as CSSProperties} />
                     <span className="cc-num w-8 text-right">{r.count}</span>
                   </div>
                 </td>

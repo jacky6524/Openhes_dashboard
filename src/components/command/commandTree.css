@@ -437,3 +437,37 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-areas button span { font-size: 11.5px; color: var(--cc-sub); }
 .cone-areas button[data-here] { color: var(--cc-text); font-weight: 600; }
 .cone-areas button:hover { color: #6a50e8; }
+
+/* 編輯型圖表的進場動態（參考 lieflat-charts）：點長出來、線畫出來、列依序浮現。配色沿用操作版。 */
+.cc-tree-theme .ed-chart .ed-grow { transform-box: fill-box; transform-origin: center; animation: ed-pop .55s cubic-bezier(.2, .8, .2, 1.25) both; }
+.cc-tree-theme .ed-chart .ed-draw { transform-box: fill-box; transform-origin: top; animation: ed-stem .5s ease-out both; }
+.cc-tree-theme .ed-fade { animation: ed-fade .4s ease-out .5s both; }
+.cc-tree-theme .ed-lolli { position: relative; height: 9px; }
+.cc-tree-theme .ed-lolli::before { content: ''; position: absolute; left: 0; top: 4px; height: 1px; width: var(--w); background: var(--c); opacity: .55; transform-origin: left; animation: inherit; animation-name: ed-line; animation-duration: .6s; animation-fill-mode: both; }
+.cc-tree-theme .ed-lolli::after { content: ''; position: absolute; top: 0; left: calc(var(--w) - 4.5px); width: 9px; height: 9px; border-radius: 50%; background: var(--c); animation: inherit; animation-name: ed-pop; animation-duration: .5s; animation-fill-mode: both; }
+.cc-tree-theme .ed-lolli { animation-delay: inherit; }
+.cc-tree-theme .ed-row { animation: ed-rise .45s ease-out both; }
+.cc-tree-theme .ed-row .ed-lolli::before, .cc-tree-theme .ed-row .ed-lolli::after { animation-delay: inherit; }
+.cc-tree-theme .ed-stagger > * { animation: ed-rise .5s ease-out both; }
+.cc-tree-theme .ed-stagger > :nth-child(2) { animation-delay: .08s; }
+.cc-tree-theme .ed-stagger > :nth-child(3) { animation-delay: .16s; }
+@keyframes ed-pop { from { transform: scale(0); opacity: 0; } }
+@keyframes ed-stem { from { transform: scaleY(0); } }
+@keyframes ed-line { from { transform: scaleX(0); } }
+@keyframes ed-fade { from { opacity: 0; } }
+@keyframes ed-rise { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) {
+  .cc-tree-theme .ed-chart *, .cc-tree-theme .ed-fade, .cc-tree-theme .ed-row, .cc-tree-theme .ed-lolli::before, .cc-tree-theme .ed-lolli::after, .cc-tree-theme .ed-stagger > * { animation: none !important; }
+}
+
+/* 旁欄最上方的位置大標：一眼看出現在在哪個區處、哪一區 */
+.cone-where { display: flex; flex-direction: column; align-items: inherit; gap: 2px; margin-bottom: 4px; animation: ed-rise .45s ease-out both; }
+.cone-where-trail { font-size: 14px; color: var(--cc-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.cone-where-title { font-size: 30px; line-height: 1.15; font-weight: 700; color: var(--cc-text); letter-spacing: -.01em; }
+.cone-side-info[data-side="right"] .cone-where { text-align: right; }
+@media (prefers-reduced-motion: reduce) { .cone-where { animation: none; } }
+
+/* 縣市以下：地圖維持原本大小，面板整個可以往下捲，排行不被擠掉 */
+.cone-map-drawer .cc-ops-panel:has(.ops-scope-map[data-compact]) { overflow-y: auto; }
+.cone-map-drawer .ops-scope-map[data-compact] { height: 300px; }
+.cone-map-drawer .cc-ops-panel:has(.ops-scope-map[data-compact]) > .flex-1 { flex: none; min-height: 260px; overflow: visible; }

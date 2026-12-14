@@ -829,7 +829,52 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   const eng = useRef<Engine | null>(null)
   const [pages, setPages] = useState<Pages>({})
   const [view, setView] = useState<ConeView>('top')
+  // 展示導覽：網址帶 ?tour=電表號 時，俯視 → 探索，每一層轉一圈再往那具電表推進一層
+  const pickRef = useRef(onPick); pickRef.current = onPick
+  useEffect(() => {
+    const id = new URLSearchParams(location.search).get('tour')
+    if (!id) return
+    const m = meterById.get(id), d = m ? dcuById.get(m.dcuId) : undefined
+    if (!m || !d) return
+    let alive = true
+    const wait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+    const none = { city: null, office: null, district: null, dcuId: null, meterId: null }
+    const steps: Partial<Selection>[] = [
+      { ...none, city: d.city },
+      { ...none, city: d.city, office: d.officeCode },
+      { ...none, city: d.city, office: d.officeCode, dcuId: d.id },
+    ]
+    const onPick = (p: Partial<Selection>) => pickRef.current(p)
+    ;(async () => {
+      onPick(none); setView('top'); await wait(3000)
+      if (!alive) return
+      setView('explore'); await wait(2200)
+      if (!alive) return
+      await eng.current?.spinTurn(7000)
+      for (const st of steps) {
+        if (!alive) return
+        onPick(st); await wait(2600)
+        await eng.current?.spinTurn(7000)
+      }
+      if (!alive) return
+      onPick({ ...steps[steps.length - 1], meterId: m.id }); await wait(2600)
+      if (!alive) return
+      await eng.current?.spinTurn(7000); await wait(2500)
+      ;(window as unknown as { __tourDone?: boolean }).__tourDone = true
+    })()
+    return () => { alive = false }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // 行政區標籤、電表翻頁、跨台連線放在沒有淡化節點的那一側
+  const where = useMemo(() => {
+    if (!sel.city) return null
+    const dcu = sel.dcuId ? dcuById.get(sel.dcuId) : undefined
+    const officeCode = sel.office ?? dcu?.officeCode
+    // 大字＝區處・行政區（在哪個 part）；上面小字＝縣市；下面小字＝DCU・電表
+    const office = officeCode ? officeLabel(officeCode).replace(/\(.*\)/, '') : null
+    const big = [office, sel.district].filter(Boolean) as string[]
+    return { trail: big.length ? [sel.city] : [], title: big.length ? big.join('・') : sel.city, detail: [sel.dcuId, sel.meterId].filter(Boolean).join('・') }
+  }, [sel.city, sel.office, sel.district, sel.dcuId, sel.meterId])
+
   const [ghostSide, setGhostSide] = useState<GhostSide>(null)
   const infoSide = ghostSide === 'left' ? 'right' : 'left'
 
@@ -939,6 +984,13 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
 
       {(sel.district || pagers || (pathDcu && !opt.issueOnly)) && (
         <div className="cone-side-info" data-side={infoSide}>
+          {where && (
+            <div className="cone-where" aria-live="polite">
+              {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
+              <h2 className="cone-where-title">{where.title}</h2>
+              {where.detail && <div className="cone-where-trail cc-num">{where.detail}</div>}
+            </div>
+          )}
           {sel.district && (
             <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-8 px-2 flex items-center gap-1.5 text-[12px]"
               style={{ color: CC.text }}>
@@ -1235,7 +1287,9 @@ function ConeLegend() {
 
 function ConeHelp() {
   const items: [string, string][] = [
-    ['左鍵橫向／斜向拖曳', '平移圖面（電表層也可使用）'],
+    ['左右滑動', '探索與俯視都可整圈左右轉，放開後慢慢停下（全台到電表每一層）'],
+    ['觸控：單指左右滑', '同上，整圈轉動；雙指縮放'],
+    ['左鍵斜向拖曳', '平移圖面'],
     ['左鍵往下／往上拖曳', '探索往下拖轉到俯視，俯視往上拖回探索'],
     ['Shift＋左鍵拖曳', '在探索視角旋轉（全台至 DCU 層）'],
     ['滾輪', '縮放'],
@@ -1285,6 +1339,8 @@ interface Engine {
   flyTo: (target: THREE.Vector3, dist: number, dir: THREE.Vector3 | null) => void
   setView: (view: ConeView) => void
   setMeterFocus: (active: boolean) => void
+  /** 展示用：繞中心軸轉一整圈，轉完才 resolve */
+  spinTurn: (ms: number) => Promise<void>
   destroy: () => void
 }
 
@@ -1363,11 +1419,19 @@ function createEngine(host: HTMLDivElement): Engine {
   const el = renderer.domElement
   el.style.cursor = 'grab'
   type Tilt = { view: ConeView; target: THREE.Vector3; direction: THREE.Vector3; distance: number; progress: number }
-  type MouseDrag = { mode: 'undecided' | 'pan' | 'tilt'; lastX: number; lastY: number; tilt?: Tilt }
+  type MouseDrag = { mode: 'undecided' | 'pan' | 'tilt' | 'spin'; lastX: number; lastY: number; tilt?: Tilt }
   let down: { id: number; x: number; y: number; dragged: boolean; mouse?: MouseDrag } | null = null
   const panOffset = new THREE.Vector3()
   const panUp = new THREE.Vector3()
   const tiltDirection = new THREE.Vector3()
+  // 探索視角左右滑動＝繞著中心軸轉整圈；放開後帶一點慣性慢慢停下
+  const UP = new THREE.Vector3(0, 1, 0), spinOffset = new THREE.Vector3()
+  let spinVel = 0
+  let turn: { t0: number; ms: number; done: number; resolve: () => void } | null = null
+  const spin = (angle: number) => {
+    spinOffset.copy(camera.position).sub(controls.target).applyAxisAngle(UP, angle)
+    camera.position.copy(controls.target).add(spinOffset)
+  }
   const moveMouse = (drag: MouseDrag, dx: number, dy: number, x: number, y: number) => {
     const towardNext = view === 'explore' ? dy : -dy
     if (drag.mode === 'undecided') {
@@ -1382,6 +1446,8 @@ function createEngine(host: HTMLDivElement): Engine {
           distance: camera.position.distanceTo(controls.target),
           progress: 0,
         }
+      } else if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        drag.mode = 'spin'
       } else {
         drag.mode = 'pan'
       }
@@ -1392,6 +1458,9 @@ function createEngine(host: HTMLDivElement): Engine {
       tilt.progress = THREE.MathUtils.clamp((travel - 9) / 128, 0, 1)
       tiltDirection.copy(tilt.direction).lerp(VIEW_DIR[tilt.view], tilt.progress).normalize()
       camera.position.copy(tilt.target).addScaledVector(tiltDirection, tilt.distance)
+    } else if (drag.mode === 'spin') {
+      const a = -(x - drag.lastX) * 0.006
+      spin(a); spinVel = a
     } else {
       const unitsPerPixel = camera.position.distanceTo(controls.target) / focalLength()
       panOffset.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar((drag.lastX - x) * unitsPerPixel)
@@ -1426,6 +1495,7 @@ function createEngine(host: HTMLDivElement): Engine {
       e.stopImmediatePropagation()
       el.setPointerCapture(e.pointerId)
     }
+    spinVel = 0
     down = {
       id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false,
       mouse: direct ? { mode: 'undecided', lastX: e.clientX, lastY: e.clientY } : undefined,
@@ -1436,6 +1506,7 @@ function createEngine(host: HTMLDivElement): Engine {
   const finish = (e: PointerEvent, released: boolean) => {
     if (down?.id !== e.pointerId) return
     const tilt = down.mouse?.tilt
+    if (down.mouse?.mode !== 'spin' || !released) spinVel = 0
     const travel = e.clientY - down.y
     down = null
     el.style.cursor = 'grab'
@@ -1514,6 +1585,13 @@ function createEngine(host: HTMLDivElement): Engine {
     if (content && entering) entering = content.step(now)
     if (exit && !exit.step(now)) { scene.remove(exit.group); disposeGroup(exit.group); exit = null }
     content?.anim.forEach((f) => f(t))
+    if (!down && Math.abs(spinVel) > 1e-4 && !tween) { spin(spinVel); spinVel *= 0.93 }
+    if (turn && !tween) {
+      const k = Math.min(1, (performance.now() - turn.t0) / turn.ms), e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2
+      const target = e * Math.PI * 2
+      spin(target - turn.done); turn.done = target
+      if (k >= 1) { const r = turn.resolve; turn = null; r() }
+    }
     if (hl.visible) { const q = (t * 1.3) % 1; hlRing.scale.setScalar(hlR * (1.6 + q * 3)); hlMat.opacity = 1 - q; hlDisc.scale.setScalar(hlR * 4.2) }
     controls.update()
     checkGhostSide(now)
@@ -1559,6 +1637,10 @@ function createEngine(host: HTMLDivElement): Engine {
       updateRotation()
     },
     setMeterFocus(active) { meterFocus = active; updateRotation() },
+    spinTurn(ms) {
+      turn?.resolve()
+      return new Promise<void>((resolve) => { turn = { t0: performance.now(), ms, done: 0, resolve } })
+    },
     destroy() {
       el.removeEventListener('pointerdown', onDown, true)
       el.removeEventListener('wheel', onViewWheel, true)
