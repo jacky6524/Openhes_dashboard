@@ -6,8 +6,8 @@
  *   操作版（淺色）：立體鑽取／立體樹／平面樹／拓撲樹，共用圖面工具與層級資訊。
  * 資料跟著案別區處篩選。
  */
-import { useEffect, useMemo, useState } from 'react'
-import { Boxes, Orbit, Sparkles, CircleDot, Siren, Network, GitFork, MonitorPlay, Wrench, Maximize2, Minimize2, AlertTriangle, Unplug, ArrowDownWideNarrow } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { ArrowUpRight, X, Boxes, Orbit, Sparkles, CircleDot, Siren, Network, GitFork, MonitorPlay, Wrench, Maximize2, Minimize2, AlertTriangle, Unplug, ArrowDownWideNarrow } from 'lucide-react'
 import { DCUS, cityStats, classifySeverity, dcuById, fleetVersion, meterById } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import {
@@ -16,6 +16,7 @@ import {
 } from '@/data/commandCenter'
 import { useCaseFilter } from '@/store/useCaseFilter'
 import { CaseDropdown } from '@/components/CaseDropdown'
+import openhesLogo from '@/assets/openhes-logo.png'
 import { Galaxy3D, type GalaxyMode } from '@/components/command/Galaxy3D'
 import { PriorityOrbView, type PriorityLayer } from '@/components/command/PriorityOrbView'
 import type { HoverInfo } from '@/components/command/types'
@@ -162,6 +163,19 @@ function CommandCenterBody() {
   const viewHint = (m: typeof SHOW_MODES[number]) => showcase && m.id in ORB_HINTS ? ORB_HINTS[m.id as GalaxyMode] : m.hint
   const modeHint = viewHint(modes.find((m) => m.id === mode)!)
   const rootCls = full ? 'fixed inset-0 z-50' : 'h-full min-h-[640px] relative'
+  // 操作版：不放標題列，改成點左側中間的 OpenHES 標誌打開全畫面選單
+  const [menuOpen, setMenuOpen] = useState(false)
+  const logoRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const closeMenu = () => { setMenuOpen(false); requestAnimationFrame(() => logoRef.current?.focus()) }
+  useEffect(() => {
+    if (!menuOpen) return
+    menuRef.current?.querySelector<HTMLElement>('[data-menu-first]')?.focus()
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu() } }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [menuOpen])
+  const pickMode = (id: ViewMode) => { setMode(id); clearHighlights(); if (id === 'cone') setSel((s) => coneIssueSelection(s, cone)) }
   const workspace: OpsWorkspaceTools = {
     mapDetails: <OpsPanel sel={sel} kpi={kpi} alarms={alarms} rank={rank} onRank={onRank} onAlarm={onAlarm}
       mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
@@ -174,8 +188,10 @@ function CommandCenterBody() {
     <div data-cc={ver === 'show' ? 'dark' : showcase ? 'showcase' : 'light'} className={`${rootCls}${ops ? ' cc-tree-theme' : ''}`} style={{ background: CC.page, color: CC.text, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
       <style>{CC_STYLE}</style>
 
-      {/* ---- 標題列 ---- */}
-      <div className="cc-toolbar flex items-center gap-4 px-5 h-14 shrink-0" style={{ borderBottom: `var(--cc-head-rule, 1px solid ${CC.line})`, background: CC.headBg }}>
+      {/* ---- 標題列（展示版；操作版改用全畫面選單） ---- */}
+      {!ops && (
+      <div id="cc-toolbar"
+        className="cc-toolbar flex items-center gap-4 px-5 h-14 shrink-0" style={{ borderBottom: `var(--cc-head-rule, 1px solid ${CC.line})`, background: CC.headBg }}>
         <div className="cc-toolbar-title flex items-baseline gap-3">
           <span className="text-[20px] font-bold tracking-[4px]" style={{ textShadow: CC.glow }}>AMI 戰情室</span>
           <span className="text-xs" style={{ color: CC.sub }}>縣市 › 區處 › DCU › 電表　分層瀏覽</span>
@@ -207,6 +223,47 @@ function CommandCenterBody() {
           {full ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
         </button>
       </div>
+      )}
+
+      {/* OpenHES 標誌只在全台層出現 */}
+      {ops && !menuOpen && !sel.city && !sel.office && !sel.district && !sel.dcuId && !sel.meterId && (
+        <button ref={logoRef} type="button" className="cc-side-logo" onClick={() => setMenuOpen(true)}
+          aria-haspopup="dialog" aria-expanded={false} title="打開選單">
+          <img src={openhesLogo} alt="OpenHES" />
+        </button>
+      )}
+      {ops && menuOpen && (
+        <div ref={menuRef} className="cc-menu" role="dialog" aria-modal="true" aria-label="選單"
+          onClick={(e) => { if (!(e.target as Element).closest('button, a, input, label, .cc-menu-case')) closeMenu() }}>
+          <div className="cc-menu-head">
+            <img src={openhesLogo} alt="OpenHES" className="cc-menu-logo" />
+            <button type="button" className="cc-menu-close" onClick={closeMenu} aria-label="關閉選單">
+              MENU<X size={22} strokeWidth={1.25} />
+            </button>
+          </div>
+          <nav className="cc-menu-list" aria-label="戰情室視圖">
+            {([['drill', 'Drill'], ['cone', 'Tree'], ['tree', 'Plan'], ['topo', 'Topology']] as const).map(([id, en], i) => {
+              const m = OPS_MODES.find((x) => x.id === id)!
+              return (
+                <button type="button" key={id} data-menu-first={i === 0 ? '' : undefined} aria-current={mode === id ? 'page' : undefined}
+                  title={m.hint} onClick={() => { pickMode(id); closeMenu() }}>
+                  <span className="cc-menu-en">{en}</span><span className="cc-menu-zh">（{m.label}）</span>
+                </button>
+              )
+            })}
+          </nav>
+          <div className="cc-menu-foot">
+            <div className="cc-menu-case"><CaseDropdown /></div>
+            <div className="cc-menu-links" aria-label="戰情室版本">
+              {([['show', 'Showcase', '展示版'], ['showcase', 'Showcase 2.0', '展示版 2.0']] as const).map(([v, en, zh]) => (
+                <button type="button" key={v} onClick={() => { setMenuOpen(false); switchVer(v) }}>{en}<small>（{zh}）</small><ArrowUpRight size={14} strokeWidth={1.5} /></button>
+              ))}
+              <button type="button" onClick={() => setFull((f) => !f)}>{full ? 'Exit full screen' : 'Full screen'}<small>（{full ? '離開全螢幕' : '全螢幕'}）</small></button>
+            </div>
+            <span className="cc-menu-time cc-num">{now}</span>
+          </div>
+        </div>
+      )}
 
       {ops ? (
         <div className="relative flex-1 min-h-0">

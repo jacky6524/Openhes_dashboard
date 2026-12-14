@@ -251,11 +251,17 @@ interface PN {
   issues?: IssueCounts
   /** 標籤改從這一點往外放（預設是父節點）；焦點只有單一下層時用來把標籤移到連線側邊 */
   labelFrom?: THREE.Vector3
+  /** 標籤再往外推的距離（越過自己底下的預覽扇形） */
+  labelPad?: number
 }
 /** 跨台連線：actual＝電表實際連到的 DCU（紫實線）；owner＝白名單應屬的 DCU（紫虛線） */
 interface PX { a: THREE.Vector3; b: THREE.Vector3; kind: 'actual' | 'owner' }
 interface PL { a: THREE.Vector3; b: THREE.Vector3; color: string; w: number; ghost: boolean; path: boolean; alarm: boolean }
-export interface ConePager { level: number; title: string; page: number; pages: number; total: number; parent: string }
+export interface ConePager {
+  level: number; title: string; page: number; pages: number; total: number; parent: string
+  /** 區處的 DCU 分頁時：各行政區全部幾台、這一頁幾台 */
+  areas?: { name: string; count: number; here: number; pick: Partial<Selection> }[]
+}
 /** 電表轉盤：焦點是 DCU 或電表時，同一圈（同一頁）的電表依圈上順序排列；si＝目前焦點，-1＝停在 DCU 層尚未選電表 */
 export interface ConeDial { items: TN[]; si: number; dcu: TN }
 /** 尚未選電表時，指針停在圈的正中（跟 3D 電表圈正前方一致） */
@@ -309,7 +315,21 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
     else if (next) page = Math.floor(all.findIndex((c) => c.key === next.key) / PAGE)
     let kids = all.slice(page * PAGE, page * PAGE + PAGE)
     if (next && !kids.some((c) => c.key === next.key)) kids = [next, ...kids.slice(0, PAGE - 1)]
-    if (pagesN > 1) pagers.push({ level: i, title: `${parent.label} 的${KIND_LABEL[kids[0].kind]}`, page, pages: pagesN, total: all.length, parent: parent.key })
+    if (pagesN > 1) {
+      let areas: ConePager['areas']
+      if (kids[0].kind === 'dcu') {
+        const m = new Map<string, NonNullable<ConePager['areas']>[number]>()
+        all.forEach((c, j) => {
+          const name = c.pick.district; if (!name) return
+          let a = m.get(name); if (!a) m.set(name, (a = { name, count: 0, here: 0, pick: { ...c.pick, dcuId: null, meterId: null } }))
+          a.count++
+          if (kids.some((x) => x.key === c.key)) a.here++
+          void j
+        })
+        areas = [...m.values()].sort((a, b) => b.here - a.here || b.count - a.count)
+      }
+      pagers.push({ level: i, title: `${parent.label} 的${KIND_LABEL[kids[0].kind]}`, page, pages: pagesN, total: all.length, parent: parent.key, areas })
+    }
 
     const kind = kids[0].kind
     // 縣市、區處、DCU 這幾層至少離父節點 BRANCH_STEM，連線和下層預覽才不會壓到父節點的圓環。
@@ -402,9 +422,11 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
         }
         const kidNode = nodes.find((n) => !n.ghost && n.n.key === c.key)
         const fanHalf = (singleBranch ? SINGLE_FAN : MULTI_FAN) / 2
-        // 多個下層：放在朝外、夾在兩個扇形之間的空處；單一下層：和焦點標籤分在連線兩側。
-        const labelSide = singleBranch ? away : -away
-        if (i > 0 && kidNode && g.length > 1) kidNode.labelFrom = dirFrom(cp, a0 + labelSide * (fanHalf + Math.PI) / 2)
+        // 多個下層：跟其他層一樣沿圓圈往外放，推到預覽扇形外面；單一下層：和焦點標籤分在連線兩側。
+        if (i > 0 && kidNode && g.length > 1) {
+          if (singleBranch) kidNode.labelFrom = dirFrom(cp, a0 + away * (fanHalf + Math.PI) / 2)
+          else kidNode.labelPad = gr
+        }
         g.forEach((x, q) => {
           const a = singleBranch ? a0 + (g.length === 1 ? 0 : (q / (g.length - 1) - 0.5) * SINGLE_FAN)
             : a0 + (g.length === 1 ? 0 : (q / (g.length - 1) - 0.5) * MULTI_FAN)
@@ -422,18 +444,14 @@ function layoutCone(sel: Selection, opt: ConeOpt, pages: Pages, issueIndex: Map<
   const hasKids = footprint.length > 0
   const meterFocus = !!dial && dial.si >= 0
   const ringCenter = meterFocus ? pos[k - 1].clone() : fp.clone()
+  // 俯視時中心點（全台、縣市…DCU；電表層是所屬 DCU）固定在畫面正中間，各層同一個位置
   const topTarget = ringCenter.clone()
-  if (hasKids && k > 0) {
-    const frame = new THREE.Box3().setFromPoints([fp, ...footprint])
-    topTarget.x = (frame.min.x + frame.max.x) / 2
-    topTarget.z = (frame.min.z + frame.max.z) / 2
-  }
   const target = hasKids ? topTarget.clone().add(new THREE.Vector3(0, -LEVEL_H * (opt.down >= 2 ? 0.85 : 0.55), 0)) : fp.clone()
   // 電表焦點：鏡頭拉近，兩側鄰居電表也在畫面裡
   const dist = hasKids ? Math.min(380, Math.max(120, mainR * 2.7 + 80)) : meterFocus ? 86 : 100
   const ringRadius = meterFocus ? posRing[k]?.R ?? 0 : mainR
   const extent = k > 0 && hasKids
-    ? Math.max(...[fp, ...footprint].map((p) => Math.hypot(p.x - topTarget.x, p.z - topTarget.z)))
+    ? Math.max(...footprint.map((p) => Math.hypot(p.x - topTarget.x, p.z - topTarget.z)))
     : ringRadius
   const topRadius = extent + (hasKids && opt.down >= 2 && !opt.issueOnly ? 14 : 10)
   for (const n of nodes) {
@@ -452,7 +470,8 @@ export function discTex(fill: string, stroke: string, mark: '' | 'alarm' | 'out'
   const key = fill + stroke + mark
   let t = texCache.get(key)
   if (t) return t
-  const s = 128, c = document.createElement('canvas'); c.width = c.height = s
+  // 512 像素：節點被拉近放大時邊緣仍清楚（原本 128 會糊）
+  const s = 512, c = document.createElement('canvas'); c.width = c.height = s
   const g = c.getContext('2d')!
   g.beginPath(); g.arc(s / 2, s / 2, s * 0.42, 0, Math.PI * 2)
   g.fillStyle = fill; g.fill()
@@ -559,7 +578,9 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
     guideMat.opacity = view === 'top' ? 0.5 : 0.18
     for (const { material, opacity } of contextMats) material.opacity = opacity * (view === 'top' ? 0.22 : 1)
   }
-  const byKey = new Map(L.nodes.map((p) => [p.n.key, p]))
+  // 同一個 key 可能同時有本體和淡化的副本；標籤方向要以本體為準，所以本體優先、不被副本蓋掉
+  const byKey = new Map<string, PN>()
+  for (const p of L.nodes) { const had = byKey.get(p.n.key); if (!had || (had.ghost && !p.ghost)) byKey.set(p.n.key, p) }
   const startMemo = new Map<string, THREE.Vector3>()
   const startOf = (p: PN, depth = 0): THREE.Vector3 => {
     let v = startMemo.get(p.n.key)
@@ -670,7 +691,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
       label.center.set(0.5, 0)
       label.renderOrder = p.focus ? 2 : p.path ? 1 : 0
       const origin = p.labelFrom ?? (p.par ? byKey.get(p.par)?.p ?? p.ring?.c : undefined)
-      group.add(label); labels.push({ object: label, radius: p.r, context, origin })
+      group.add(label); labels.push({ object: label, radius: p.r + (p.labelPad ?? 0), context, origin })
     }
     follow.push({ p, s, extras, label, born, from, arc })
   }
@@ -798,9 +819,7 @@ const recenter = (engine: Engine, layout: Layout, view: ConeView) => {
   const aspect = Math.min(1, engine.resolution.x / engine.resolution.y)
   const topDistance = Math.max(96, layout.topRadius / (Math.tan(Math.PI / 12) * aspect * 0.74) - LEVEL_H)
   const topTarget = layout.topTarget.clone()
-  // 電表轉盤在底部，俯視時把同一圈投影到它上方。
   const meterFocus = !!layout.dial && layout.dial.si >= 0
-  if (meterFocus) topTarget.z += layout.ringRadius * 0.26
   const distance = view === 'top' ? topDistance * (meterFocus ? 1.17 : 1) : layout.dist
   engine.flyTo(view === 'top' ? topTarget : layout.target, distance, VIEW_DIR[view])
 }
@@ -810,6 +829,9 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   const eng = useRef<Engine | null>(null)
   const [pages, setPages] = useState<Pages>({})
   const [view, setView] = useState<ConeView>('top')
+  // 行政區標籤、電表翻頁、跨台連線放在沒有淡化節點的那一側
+  const [ghostSide, setGhostSide] = useState<GhostSide>(null)
+  const infoSide = ghostSide === 'left' ? 'right' : 'left'
 
   // 兩個視角共用節點位置和場景，切換視角只更新相機及背景層的對比。
   const issueIndex = useMemo(() => opt.issueOnly ? indexIssues(sel.district ? sel.city : null, sel.district) : null,
@@ -837,6 +859,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
       },
       hover: (h) => cb.current.onHover(h),
       changeView: (next) => { cb.current.onHover(null); setView(next) },
+      ghostSide: setGhostSide,
     }
   }, [])
 
@@ -875,18 +898,34 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   const pagers = L.pagers.length > 0 && (
     <div className="cone-pagers flex flex-col items-end gap-1.5">
       {L.pagers.map((pg) => (
-        <div key={pg.level} className="flex items-center gap-1.5 h-8 px-2.5 rounded-md border bg-white text-[12px]" style={{ borderColor: CC.line }}>
-          <span className="truncate max-w-[150px]" style={{ color: CC.sub }}>{pg.title}</span>
-          <button aria-label={`${pg.title}上一頁`} disabled={pg.page <= 0} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page - 1 } }))}><ChevronLeft size={14} /></button>
+        <div key={pg.level} className="cone-plain flex items-center gap-2.5 h-11 px-3 text-[16px]">
+          <span className="truncate max-w-[220px]" style={{ color: CC.sub }}>{pg.title}</span>
+          <button aria-label={`${pg.title}上一頁`} disabled={pg.page <= 0} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page - 1 } }))}><ChevronLeft size={20} /></button>
           <span className="cc-num"><b>{pg.page + 1}</b>/{pg.pages}</span>
-          <button aria-label={`${pg.title}下一頁`} disabled={pg.page >= pg.pages - 1} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page + 1 } }))}><ChevronRight size={14} /></button>
+          <button aria-label={`${pg.title}下一頁`} disabled={pg.page >= pg.pages - 1} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page + 1 } }))}><ChevronRight size={20} /></button>
           <span className="cc-num" style={{ color: CC.sub }}>共 {pg.total}</span>
+        </div>
+      ))}
+      {L.pagers.filter((pg) => pg.areas?.length).map((pg) => (
+        <div key={`areas-${pg.level}`} className="cone-plain cone-areas" aria-label="行政區分布">
+          <div className="cone-areas-head">{pg.areas!.length} 個行政區<span>本頁／全部・點選只看該區</span></div>
+          <ul>
+            {pg.areas!.map((a) => {
+              return (
+                <li key={a.name}>
+                  <button type="button" data-here={a.here > 0 || undefined} onClick={() => onPick(a.pick)} title={`只看 ${a.name}`}>
+                    {a.name}<span className="cc-num">{a.here}／{a.count} 台</span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
         </div>
       ))}
     </div>
   )
   return (
-    <OpsWorkspace {...workspace} label="立體樹" onPick={onPick} help={<ConeHelp />} pagers={pagers}
+    <OpsWorkspace {...workspace} label="立體樹" onPick={onPick} help={<ConeHelp />}
       crumbs={L.path.map((node) => ({ ...node, label: node.kind === 'meter' ? node.key : node.label }))}
       camera={<SlidingMenu label="相機視角" className="cone-view-switch">
         {VIEWS.map(({ id, name, icon: Icon }) => (
@@ -898,11 +937,17 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
       <style>{LABEL_CSS}</style>
       <div ref={wrapRef} className="absolute inset-0" />
 
-      {sel.district && (
-        <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-district absolute left-3 h-8 px-3 rounded-md flex items-center gap-1.5 text-[12px] border bg-white"
-          style={{ borderColor: CC.line, color: CC.text }}>
-          行政區：{sel.district}<X size={13} />
-        </button>
+      {(sel.district || pagers || (pathDcu && !opt.issueOnly)) && (
+        <div className="cone-side-info" data-side={infoSide}>
+          {sel.district && (
+            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-8 px-2 flex items-center gap-1.5 text-[12px]"
+              style={{ color: CC.text }}>
+              行政區：{sel.district}<X size={13} />
+            </button>
+          )}
+          {pagers}
+          {pathDcu && !opt.issueOnly && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[340px] max-w-full text-[12px]" />}
+        </div>
       )}
 
       {opt.issueOnly && (
@@ -916,7 +961,6 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
           {!hasIssues(currentIssues) && <p>{opt.issues.offline || opt.issues.inbound ? '此範圍無符合條件的節點' : '請選擇問題類型'}</p>}
         </div>
       )}
-      {pathDcu && !opt.issueOnly && <CrossCard dcuId={pathDcu} onPick={onPick} />}
       {dial && <MeterDial dial={dial} onSpin={spin} onPick={onPick} />}
       <ConeFilters opt={opt} onChange={onChange} meterScope={!!pathDcu} hasDial={!!dial} />
     </OpsWorkspace>
@@ -932,11 +976,11 @@ function collapse(kind: Kind): Partial<Selection> {
 }
 
 /** 選到 DCU 時：列出與它有跨台連線（歸屬錯誤）的 DCU，點了跳過去 */
-export function CrossCard({ dcuId, onPick }: { dcuId: string; onPick: (p: Partial<Selection>) => void }) {
+export function CrossCard({ dcuId, onPick, className = 'cone-plain absolute left-3 bottom-3 w-[360px] text-[12px]' }: { dcuId: string; onPick: (p: Partial<Selection>) => void; className?: string }) {
   const peers = useMemo(() => crossOf(dcuId), [dcuId])
   const out = peers.reduce((a, p) => a + p.out, 0), inn = peers.reduce((a, p) => a + p.in, 0)
   return (
-    <div className="absolute left-3 bottom-3 w-[360px] rounded-md border bg-white/95 text-[12px]" style={{ borderColor: CC.line, color: CC.text }}>
+    <div className={className} style={{ color: CC.text }}>
       <div className="flex items-center gap-2 px-3 h-9 border-b font-bold whitespace-nowrap" style={{ borderColor: CC.line }}>
         <i className="w-1 h-3.5 rounded-sm" style={{ background: CROSS }} />跨台連線・{dcuId}
         <span className="ml-auto font-normal text-[11px] whitespace-nowrap" style={{ color: CC.sub }}>
@@ -1230,8 +1274,11 @@ const LABEL_CSS = `
 /* =====================================================================
  * three.js 引擎（淺色、無光暈）
  * ===================================================================== */
+/** 淡化的同層節點落在畫面哪一側（null＝沒有或兩側都有） */
+type GhostSide = 'left' | 'right' | null
+
 interface Engine {
-  handlers: { pick: (p: PN) => void; hover: (h: HoverInfo | null) => void; changeView: (view: ConeView) => void }
+  handlers: { pick: (p: PN) => void; hover: (h: HoverInfo | null) => void; changeView: (view: ConeView) => void; ghostSide: (side: GhostSide) => void }
   resolution: THREE.Vector2
   setContent: (L: Layout) => void
   setHighlight: (p: THREE.Vector3 | null, r: number) => void
@@ -1434,6 +1481,23 @@ function createEngine(host: HTMLDivElement): Engine {
 
   const clock = new THREE.Clock()
   let raf = 0
+  // 每 250ms 看一次淡化節點投影到畫面的平均 x，判斷它們在左還是右
+  let ghostPts: THREE.Vector3[] = [], lastSide: GhostSide = null, lastSideCheck = 0
+  const tmpV = new THREE.Vector3()
+  const checkGhostSide = (now: number) => {
+    if (now - lastSideCheck < 250) return
+    lastSideCheck = now
+    let sum = 0, n = 0
+    for (const p of ghostPts) {
+      tmpV.copy(p).project(camera)
+      // 只算畫面裡看得到的淡化節點
+      if (tmpV.z > 1 || Math.abs(tmpV.x) > 1 || Math.abs(tmpV.y) > 1) continue
+      sum += tmpV.x; n++
+    }
+    const m = n ? sum / n : 0
+    const side: GhostSide = n === 0 ? null : m > 0.15 ? 'right' : m < -0.15 ? 'left' : null
+    if (side !== lastSide) { lastSide = side; eng.handlers.ghostSide(side) }
+  }
   const loop = () => {
     raf = requestAnimationFrame(loop)
     const t = clock.getElapsedTime()
@@ -1452,6 +1516,7 @@ function createEngine(host: HTMLDivElement): Engine {
     content?.anim.forEach((f) => f(t))
     if (hl.visible) { const q = (t * 1.3) % 1; hlRing.scale.setScalar(hlR * (1.6 + q * 3)); hlMat.opacity = 1 - q; hlDisc.scale.setScalar(hlR * 4.2) }
     controls.update()
+    checkGhostSide(now)
     renderer.render(scene, camera)
     content?.labels.forEach(({ object, radius, context, origin }) => {
       const depth = placeLabel(object, object.position, radius, origin)
@@ -1463,7 +1528,7 @@ function createEngine(host: HTMLDivElement): Engine {
   loop()
 
   const eng: Engine = {
-    handlers: { pick: () => {}, hover: () => {}, changeView: () => {} },
+    handlers: { pick: () => {}, hover: () => {}, changeView: () => {}, ghostSide: () => {} },
     resolution,
     setContent(L) {
       // 留下的節點從目前位置（可能還在動畫中）接著滑；消失的節點交給 exit 縮回
@@ -1477,6 +1542,8 @@ function createEngine(host: HTMLDivElement): Engine {
       }
       content = b; scene.add(b.group); entering = true
       b.styleView(view)
+      // 淡化的背景節點（上一層的其他分支），俯視時以 22% 透明度顯示
+      ghostPts = [...b.contextPoints]
     },
     setHighlight(p, r) {
       hl.visible = !!p

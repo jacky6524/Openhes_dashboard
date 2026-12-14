@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type ReactNode } from 'react'
-import { ChevronRight, HelpCircle, Map as MapIcon, X } from 'lucide-react'
+import { Gauge, HelpCircle, Map as MapIcon, SlidersHorizontal, X } from 'lucide-react'
 import type { Selection } from '@/data/commandCenter'
 import { SearchBox } from './Galaxy3D'
 
@@ -29,24 +29,30 @@ interface Props extends OpsWorkspaceTools {
   children: ReactNode
 }
 
+type Pop = 'help' | 'map' | 'details' | 'filters'
+
 export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera, pagers, back, mapDetails, onCloseMap, scopeSummary, levelPath, children }: Props) {
-  const [panel, setPanel] = useState<'help' | 'map' | null>(null)
-  const mapTrigger = useRef<HTMLButtonElement>(null)
-  const helpTrigger = useRef<HTMLButtonElement>(null)
+  // 右下角的按鈕一次只展開一個：說明、地圖與排行、範圍指標、篩選
+  const [panel, setPanel] = useState<Pop | null>(null)
+  const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({})
   const panelId = useId()
-  const switchPanel = (next: typeof panel) => {
+  const switchPanel = (next: Pop | null) => {
     if (panel === 'map' && next !== 'map') onCloseMap()
     setPanel(next)
   }
   const closePanel = () => {
+    const was = panel
     switchPanel(null)
-    if (panel === 'map') mapTrigger.current?.focus()
-    else helpTrigger.current?.focus()
+    if (was) triggers.current[was]?.focus()
   }
   const hasDetails = !!(scopeSummary || levelPath)
+  const tool = (id: Pop, icon: ReactNode, text: string) => (
+    <button ref={(el) => { triggers.current[id] = el }} type="button" className="cone-tool" onClick={() => switchPanel(panel === id ? null : id)}
+      aria-expanded={panel === id} aria-controls={panel === id ? panelId : undefined}>{icon} {text}</button>
+  )
 
   return (
-    <section data-search-stage className="cone-workspace absolute inset-0 overflow-hidden" aria-label={label}
+    <section data-search-stage data-filters-open={panel === 'filters'} className="cone-workspace absolute inset-0 overflow-hidden" aria-label={label}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && panel && !event.defaultPrevented) {
           event.stopPropagation()
@@ -54,23 +60,18 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
         }
       }}>
       {children}
-      <div className="cone-toolbar">
-        <div className="cone-search-group">
-          <button ref={helpTrigger} type="button" onClick={() => switchPanel(panel === 'help' ? null : 'help')} aria-expanded={panel === 'help'}
-            aria-controls={panel === 'help' ? panelId : undefined} className="cone-tool"><HelpCircle size={14} /> 說明</button>
-          <button ref={mapTrigger} type="button" onClick={() => switchPanel(panel === 'map' ? null : 'map')} aria-expanded={panel === 'map'}
-            aria-controls={panel === 'map' ? panelId : undefined} className="cone-tool"><MapIcon size={14} /> 地圖與排行</button>
-        </div>
-        <div className="cone-camera-tools">
-          <SearchBox onPick={onPick} className="cone-search" />
-          <div className="cone-view-and-levels">
-            {camera}
-            {hasDetails && <div className="cone-camera-details">{scopeSummary}{levelPath}{pagers}</div>}
-          </div>
-          {resetCamera}
-        </div>
+      {/* 右下：說明、地圖與排行、範圍指標｜搜尋、視角、置中、篩選 */}
+      <div className="cone-bottom-tools">
+        {tool('help', <HelpCircle size={14} />, '說明')}
+        {tool('map', <MapIcon size={14} />, '地圖與排行')}
+        {hasDetails && tool('details', <Gauge size={14} />, '指標')}
+        <span className="cone-bottom-sep" aria-hidden="true" />
+        <SearchBox onPick={onPick} className="cone-search" />
+        {camera}
+        {resetCamera}
+        {tool('filters', <SlidersHorizontal size={14} />, '篩選')}
       </div>
-      {panel && (
+      {(panel === 'help' || panel === 'map') && (
         <aside id={panelId} className={panel === 'map' ? 'cone-map-drawer' : 'cone-help-drawer'} aria-label={panel === 'map' ? '地圖與排行' : '操作說明'}>
           <div className="cone-drawer-heading">
             <h2 className="text-[13px] font-bold">{panel === 'map' ? '地圖與排行' : '操作說明'}</h2>
@@ -80,13 +81,15 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
           {panel === 'map' ? mapDetails : <div className="cone-help-content">{help}</div>}
         </aside>
       )}
-      <nav className="cone-crumbs" aria-label="目前層級">
-        {back}
-        {crumbs.map((node, index) => index === crumbs.length - 1
-          ? <span key={node.key} aria-current="location">{node.label}</span>
-          : <button type="button" key={node.key} onClick={() => onPick(node.pick)}>{node.label}<ChevronRight size={12} /></button>)}
-      </nav>
-      {!hasDetails && pagers && <div className="cone-pagers-overlay absolute right-3">{pagers}</div>}
+      {panel === 'details' && hasDetails && (
+        <div id={panelId} className="cone-details-pop" role="region" aria-label="範圍指標與層級路徑">
+          <div className="cone-camera-details">{scopeSummary}{levelPath}</div>
+        </div>
+      )}
+      {/* 麵包屑不顯示，只留返回鈕；層級改看「指標」裡的層級路徑 */}
+      {back && <nav className="cone-crumbs" aria-label="返回上一層">{back}</nav>}
+      <span className="sr-only" aria-live="polite">{crumbs.map((c) => c.label).join(' › ')}</span>
+      {pagers && <div className="cone-pagers-overlay absolute right-3">{pagers}</div>}
     </section>
   )
 }
