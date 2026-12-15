@@ -11,7 +11,8 @@ import { SlidingMenu } from '@/components/command/SlidingMenu'
  * 勾選變動即時同步至 useCaseFilter 與系統總覽，不需另外點按套用。
  * TODO: 案別與區處清單及篩選邏輯需接 API；目前為前端 demo。
  */
-export function CaseDropdown() {
+/** up：放在畫面底部時往上展開 */
+export function CaseDropdown({ up = false }: { up?: boolean } = {}) {
   const [open, setOpen] = useState(false)
   const [activeCaseId, setActiveCaseId] = useState<string>(CASES[0].id)
   const selectedOfficesByCase = useCaseFilter((s) => s.selectedOfficesByCase)
@@ -73,11 +74,11 @@ export function CaseDropdown() {
       >
         <span style={{ color: CC.sub }}>案別</span>
         <span className="font-semibold whitespace-nowrap" style={{ color: CC.text }}>{label}</span>
-        <ChevronDown size={15} className={`transition-transform ${open ? 'rotate-180' : ''}`} style={{ color: CC.accent }} />
+        <ChevronDown size={15} className={`transition-transform ${open !== up ? 'rotate-180' : ''}`} style={{ color: CC.accent }} />
       </button>
 
       {open && (
-        <div ref={panel} id={panelId} className="cc-case-popover cc-menu-popover absolute top-full mt-1.5 z-40 rounded-xl bg-surface border border-border shadow-card overflow-hidden">
+        <div ref={panel} id={panelId} className={`cc-case-popover cc-menu-popover absolute ${up ? 'bottom-full mb-1.5' : 'top-full mt-1.5'} z-40 rounded-xl bg-surface border border-border shadow-card overflow-hidden`}>
           {/* 頂部操作列 */}
           <div className="flex items-center justify-between px-3.5 py-2 border-b border-divider bg-inset/40">
             <span className="text-[12px] font-medium text-ink-sub">案別與區處篩選（可複選）</span>

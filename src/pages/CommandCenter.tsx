@@ -22,6 +22,7 @@ import { PriorityOrbView, type PriorityLayer } from '@/components/command/Priori
 import type { HoverInfo } from '@/components/command/types'
 import { TopologyView } from '@/components/command/TopologyView'
 import { OpsTree, OpsTreeLegend } from '@/components/command/OpsTree'
+import { OpsRadialTree } from '@/components/command/OpsRadialTree'
 import { OpsDrill3D, type DrillDim } from '@/components/command/OpsDrill3D'
 import { OpsCone3D, coneIssueSelection, DEFAULT_CONE, type ConeOpt } from '@/components/command/OpsCone3D'
 import { OpsPanel, OpsScopeSummary, meterLabel } from '@/components/command/OpsPanel'
@@ -33,7 +34,7 @@ import { SlidingMenu } from '@/components/command/SlidingMenu'
 import { CC, CC_STYLE, HC, HEALTH_LABEL, PRIORITY_COLORS, SHOWCASE_COLORS } from '@/components/command/ccTheme'
 import '@/components/command/commandTree.css'
 
-type ViewMode = GalaxyMode | 'priority' | 'topo' | 'tree' | 'drill' | 'cone'
+type ViewMode = GalaxyMode | 'priority' | 'topo' | 'tree' | 'drill' | 'cone' | 'tree2'
 type Version = 'show' | 'showcase' | 'ops'
 const SHOW_MODES: { id: ViewMode; label: string; icon: JSX.Element; hint: string }[] = [
   { id: 'panorama', label: '全景', icon: <Sparkles size={15} />, hint: '全台星系：縣市繞行全台，區處與 DCU 圍繞縣市；選取後無關節點淡出。拖曳旋轉、滾輪縮放、右鍵平移' },
@@ -45,6 +46,7 @@ const SHOW_MODES: { id: ViewMode; label: string; icon: JSX.Element; hint: string
 const OPS_MODES: typeof SHOW_MODES = [
   { id: 'drill', label: '立體鑽取', icon: <Boxes size={15} />, hint: '一次看一層：點節點鑽入、點中心回上層；右上可切換探索／俯視' },
   { id: 'cone', label: '立體樹', icon: <Orbit size={15} />, hint: '從斜角探索同一棵樹，或從正上方查看放射分支' },
+  { id: 'tree2', label: '立體樹 2.0', icon: <Orbit size={15} />, hint: '放射拼布：扇形長度＝電表數、顏色＝連線率分級；探索時越高＝斷線越多（示意資料）' },
   { id: 'tree', label: '平面樹', icon: <GitFork size={15} />, hint: '由上而下逐層展開；連線顏色＝連線率分級、線寬＝電表數、紅點＝異常；再點一次已選節點可收合' },
   { id: 'topo', label: '拓撲樹', icon: <Network size={15} />, hint: '由左而右的隸屬關係，依狀態由差到好排序' },
 ]
@@ -242,7 +244,7 @@ function CommandCenterBody() {
             </button>
           </div>
           <nav className="cc-menu-list" aria-label="戰情室視圖">
-            {([['drill', 'Drill'], ['cone', 'Tree'], ['tree', 'Plan'], ['topo', 'Topology']] as const).map(([id, en], i) => {
+            {([['drill', 'Drill'], ['cone', 'Tree'], ['tree2', 'Tree 2.0'], ['tree', 'Plan'], ['topo', 'Topology']] as const).map(([id, en], i) => {
               const m = OPS_MODES.find((x) => x.id === id)!
               return (
                 <button type="button" key={id} data-menu-first={i === 0 ? '' : undefined} aria-current={mode === id ? 'page' : undefined}
@@ -253,7 +255,7 @@ function CommandCenterBody() {
             })}
           </nav>
           <div className="cc-menu-foot">
-            <div className="cc-menu-case"><CaseDropdown /></div>
+            <div className="cc-menu-case"><CaseDropdown up /></div>
             <div className="cc-menu-links" aria-label="戰情室版本">
               {([['show', 'Showcase', '展示版'], ['showcase', 'Showcase 2.0', '展示版 2.0']] as const).map(([v, en, zh]) => (
                 <button type="button" key={v} onClick={() => { setMenuOpen(false); switchVer(v) }}>{en}<small>（{zh}）</small><ArrowUpRight size={14} strokeWidth={1.5} /></button>
@@ -267,7 +269,9 @@ function CommandCenterBody() {
 
       {ops ? (
         <div className="relative flex-1 min-h-0">
-          {isCone
+          {mode === 'tree2'
+            ? <OpsRadialTree sel={sel} onPick={pick} workspace={workspace} opt={cone} onChange={changeCone} />
+            : isCone
             ? <OpsCone3D sel={sel} opt={cone} onChange={changeCone} onPick={pick} onHover={setHover} hoverCity={mapHover} workspace={workspace} />
             : mode === 'drill'
             ? <OpsDrill3D sel={sel} onPick={pick} onHover={setHover} hoverCity={mapHover} dim={dim} onDim={setDim} workspace={workspace} />

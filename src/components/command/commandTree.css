@@ -429,12 +429,12 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-side-info .cone-pagers { align-items: inherit; }
 
 /* 翻頁下方：這個區處有哪些行政區、各幾台、在第幾頁；目前這頁有的行政區加深 */
-.cone-areas { padding: 8px 12px; font-size: 13px; width: 220px; pointer-events: auto; }
+.cone-areas { padding: 8px 12px; font-size: 15px; width: 250px; pointer-events: auto; }
 .cone-areas-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; white-space: nowrap; margin-bottom: 4px; font-weight: 600; color: var(--cc-text); }
-.cone-areas-head span { font-size: 11px; font-weight: 400; color: var(--cc-sub); }
+.cone-areas-head span { font-size: 12.5px; font-weight: 400; color: var(--cc-sub); }
 .cone-areas ul { display: grid; gap: 1px; max-height: 40vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .cone-areas button { display: flex; justify-content: space-between; gap: 16px; width: 100%; padding: 2px 0; text-align: left; white-space: nowrap; color: var(--cc-sub); }
-.cone-areas button span { font-size: 11.5px; color: var(--cc-sub); }
+.cone-areas button span { font-size: 13.5px; color: var(--cc-sub); }
 .cone-areas button[data-here] { color: var(--cc-text); font-weight: 600; }
 .cone-areas button:hover { color: #6a50e8; }
 
@@ -462,8 +462,8 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 
 /* 旁欄最上方的位置大標：一眼看出現在在哪個區處、哪一區 */
 .cone-where { display: flex; flex-direction: column; align-items: inherit; gap: 2px; margin-bottom: 4px; animation: ed-rise .45s ease-out both; }
-.cone-where-trail { font-size: 14px; color: var(--cc-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.cone-where-title { font-size: 30px; line-height: 1.15; font-weight: 700; color: var(--cc-text); letter-spacing: -.01em; }
+.cone-where-trail { font-size: 17px; color: var(--cc-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.cone-where-title { font-size: 38px; line-height: 1.15; font-weight: 700; color: var(--cc-text); letter-spacing: -.01em; }
 .cone-side-info[data-side="right"] .cone-where { text-align: right; }
 @media (prefers-reduced-motion: reduce) { .cone-where { animation: none; } }
 
@@ -471,3 +471,26 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-map-drawer .cc-ops-panel:has(.ops-scope-map[data-compact]) { overflow-y: auto; }
 .cone-map-drawer .ops-scope-map[data-compact] { height: 300px; }
 .cone-map-drawer .cc-ops-panel:has(.ops-scope-map[data-compact]) > .flex-1 { flex: none; min-height: 260px; overflow: visible; }
+
+/* ===== 層級路徑：常駐主畫面左下角，橫式（電表轉盤在它右邊） ===== */
+.cone-level-dock { position: absolute; left: 12px; bottom: 16px; z-index: 4; width: min(600px, calc(50% - 230px)); min-width: 360px; pointer-events: none; }
+.cone-level-dock .cone-level-timeline ol { display: flex; }
+.cone-level-dock .cone-level-timeline li { flex: 1 1 0; min-width: 0; }
+/* 橫線：穿過每個圓點 */
+.cone-level-dock .cone-level-timeline ol::before {
+  top: 7.5px; bottom: auto; left: 7.5px; right: calc(100% / var(--cone-level-count) - 7.5px); width: auto; height: 1px;
+}
+.cone-level-dock .cone-level-step { height: auto; grid-template-columns: 1fr; grid-template-rows: 16px auto; justify-items: start; gap: 6px; text-align: left; }
+.cone-level-dock .cone-level-dot { grid-row: 1; align-self: center; justify-self: start; margin-left: 4px; }
+.cone-level-dock .cone-level-detail { grid-row: 2; justify-self: start; align-items: flex-start; font-size: 12px; padding: 2px 8px 2px 0; }
+.cone-level-dock .cone-level-title { font-size: 13px; }
+.cone-level-dock .cone-level-readout, .cone-level-dock .cone-level-value-line { justify-content: start; flex-wrap: wrap; white-space: normal; }
+.cone-level-dock .cone-level-value { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
+.cone-level-dock .cone-level-detail { width: 100%; }
+.cone-level-dock .cone-level-readout b { font-size: 15px; }
+/* 目前層級的大圓點沿著橫線滑動 */
+.cone-level-dock .cone-level-marker {
+  top: 1.5px; right: auto; left: calc(var(--cone-level-current) * 100% / var(--cone-level-count) + 2px);
+  transform: none; transition: left .3s ease, background-color .2s ease, border-color .2s ease;
+}
+@media (prefers-reduced-motion: reduce) { .cone-level-dock .cone-level-marker { transition: none; } }

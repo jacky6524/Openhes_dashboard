@@ -236,9 +236,9 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
   const R1 = Math.max(big ? 30 : 36, (n * (big ? 30 : 8.5)) / (2 * Math.PI))
   const cap = n > 150 ? 3 : n > 80 ? 4 : n > 40 ? 6 : n > 12 ? 9 : 14
   kids.forEach((c, j) => {
-    const a = ((j + (flat ? 0 : (hash(c.key, 1) - 0.5) * 0.6)) / n) * Math.PI * 2
-    const rr = flat ? R1 : R1 * (0.72 + 0.5 * hash(c.key, 2))
-    const p = new THREE.Vector3(Math.sin(a) * rr, flat ? 0 : (hash(c.key, 3) - 0.5) * R1 * 0.55, Math.cos(a) * rr)
+    // 子節點整齊排在同一圈、孫節點只往自己那一格的外側展開：線條都往外放射，不會互相交錯
+    const a = (j / n) * Math.PI * 2
+    const p = new THREE.Vector3(Math.sin(a) * R1, 0, Math.cos(a) * R1)
     nodes.push({ n: c, p, r: big ? 3 : 2.1, role: 'child', par: center.key, label: n <= 40 || (isAlarm(c) && n <= 140) })
     links.push({ a: center.key, b: c.key, kind: 'tree', alarm: c.health === 'off' })
     // childrenOf 已依「差→好」排序，所以截斷時保留有問題的
@@ -246,20 +246,14 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
     const out = new THREE.Vector3(Math.sin(a), 0, Math.cos(a))
     const span = g.length > 1 ? Math.min(0.11, (((2 * Math.PI) / n) * 0.85) / (g.length - 1)) : 0
     g.forEach((x, q) => {
-      let gp: THREE.Vector3
-      if (flat) {
-        const ga = a + (q - (g.length - 1) / 2) * span, gr = R1 + 16 + (q % 2) * 6
-        gp = new THREE.Vector3(Math.sin(ga) * gr, 0, Math.cos(ga) * gr)
-      } else {
-        const u = hash(x.key, 4) * Math.PI * 2, v = hash(x.key, 5) * 2 - 1, s = Math.sqrt(1 - v * v), d = 9 + hash(x.key, 6) * 8
-        gp = p.clone().addScaledVector(out, 8).add(new THREE.Vector3(Math.cos(u) * s * d, v * d * 0.7, Math.sin(u) * s * d))
-      }
+      const ga = a + (q - (g.length - 1) / 2) * span, gr = R1 + 16 + (q % 2) * 6
+      const gp = new THREE.Vector3(Math.sin(ga) * gr, 0, Math.cos(ga) * gr)
       nodes.push({ n: x, p: gp, r: x.kind === 'meter' ? 0.9 : big ? 1.5 : 1.2, role: 'grand', par: c.key, label: false })
       links.push({ a: c.key, b: x.key, kind: 'grand', alarm: false })
     })
   })
-  // 孫節點雲最遠約到 1.22×R1＋25：整團都要入鏡
-  const ext = R1 * (flat ? 1 : 1.22) + 30
+  // 孫節點最遠到 R1＋22：整團都要入鏡
+  const ext = R1 + 30
   return { key: center.key, center, nodes, links, floor: null, map: null, target: new THREE.Vector3(0, 0, 0), dist: ext * (flat ? 3.4 : 3.3),
     dir: flat ? TOP_DIR : new THREE.Vector3(0, 0.85, 1).normalize(), dial: null, locked: false, flat }
 }

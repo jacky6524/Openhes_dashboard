@@ -685,6 +685,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
         const detail = document.createElement('i')
         detail.style.color = p.issues ? (text.startsWith('它台連入') ? CROSS : p.peer ? '#5b6068' : STATUS_TEXT.off) : STATUS_TEXT[n.health]
         detail.textContent = text
+        if (detail.style.color === 'rgb(222, 26, 26)' || text.includes('斷線')) detail.className = 'oc-bad'
         el.appendChild(detail)
       }
       label = new CSS2DObject(el)
@@ -943,7 +944,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   const pagers = L.pagers.length > 0 && (
     <div className="cone-pagers flex flex-col items-end gap-1.5">
       {L.pagers.map((pg) => (
-        <div key={pg.level} className="cone-plain flex items-center gap-2.5 h-11 px-3 text-[16px]">
+        <div key={pg.level} className="cone-plain flex items-center gap-2.5 h-12 px-3 text-[18px]">
           <span className="truncate max-w-[220px]" style={{ color: CC.sub }}>{pg.title}</span>
           <button aria-label={`${pg.title}上一頁`} disabled={pg.page <= 0} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page - 1 } }))}><ChevronLeft size={20} /></button>
           <span className="cc-num"><b>{pg.page + 1}</b>/{pg.pages}</span>
@@ -992,13 +993,13 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
             </div>
           )}
           {sel.district && (
-            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-8 px-2 flex items-center gap-1.5 text-[12px]"
+            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-9 px-2.5 flex items-center gap-1.5 text-[14px]"
               style={{ color: CC.text }}>
               行政區：{sel.district}<X size={13} />
             </button>
           )}
           {pagers}
-          {pathDcu && !opt.issueOnly && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[340px] max-w-full text-[12px]" />}
+          {pathDcu && !opt.issueOnly && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full text-[14px]" />}
         </div>
       )}
 
@@ -1035,21 +1036,21 @@ export function CrossCard({ dcuId, onPick, className = 'cone-plain absolute left
     <div className={className} style={{ color: CC.text }}>
       <div className="flex items-center gap-2 px-3 h-9 border-b font-bold whitespace-nowrap" style={{ borderColor: CC.line }}>
         <i className="w-1 h-3.5 rounded-sm" style={{ background: CROSS }} />跨台連線・{dcuId}
-        <span className="ml-auto font-normal text-[11px] whitespace-nowrap" style={{ color: CC.sub }}>
+        <span className="ml-auto font-normal text-[13px] whitespace-nowrap" style={{ color: CC.sub }}>
           <b style={{ color: CROSS }}>↗</b> 連入它台 <b className="cc-num">{out}</b>　<b style={{ color: CROSS }}>↙</b> 它台連入 <b className="cc-num">{inn}</b>
         </span>
       </div>
       {peers.length === 0 ? <div className="px-3 py-3 text-center" style={{ color: CC.sub }}>無歸屬錯誤電表</div> : (
         <div className="cc-scroll max-h-[168px] overflow-y-auto py-1">
-          <div className="grid grid-cols-[1fr_64px_64px] px-3 h-6 items-center text-[11px]" style={{ color: CC.sub }}>
+          <div className="grid grid-cols-[1fr_76px_76px] px-3 h-6 items-center text-[13px]" style={{ color: CC.sub }}>
             <span>對方 DCU</span><span className="text-right">連入它台</span><span className="text-right">它台連入</span>
           </div>
           {peers.map((p) => {
             const d = dcuById.get(p.peer)
             return (
               <button key={p.peer} disabled={!d} onClick={() => d && onPick(dcuNode(d).pick)} title={d ? `前往 ${p.peer}（${d.city}${d.district}）` : '不在目前篩選範圍'}
-                className="w-full grid grid-cols-[1fr_64px_64px] items-center px-3 h-7 text-left hover:bg-violet-50 disabled:opacity-50">
-                <span className="truncate whitespace-nowrap">{p.peer}<span className="ml-1.5 text-[11px]" style={{ color: CC.sub }}>{d ? d.district : '範圍外'}</span></span>
+                className="w-full grid grid-cols-[1fr_76px_76px] items-center px-3 h-7 text-left hover:bg-violet-50 disabled:opacity-50">
+                <span className="truncate whitespace-nowrap">{p.peer}<span className="ml-1.5 text-[13px]" style={{ color: CC.sub }}>{d ? d.district : '範圍外'}</span></span>
                 <span className="cc-num text-right">{p.out || '–'}</span>
                 <span className="cc-num text-right">{p.in || '–'}</span>
               </button>
@@ -1315,14 +1316,15 @@ function ConeHelp() {
 }
 
 const LABEL_CSS = `
-.oc-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2329; font-size: 12px;
+.oc-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2329; font-size: 16px;
   padding: 2px 4px; border-radius: 3px; background: #f7f2f3; }
 .oc-label b { display: block; font-weight: 600; }
-.oc-label i { display: block; font-style: normal; font-size: 10px; font-family: Rubik, sans-serif; }
-.oc-sm { font-size: 10px; }
+.oc-label i { display: block; font-style: normal; font-size: .86em; font-family: Rubik, 'Noto Sans TC', sans-serif; }
+.oc-label i.oc-bad { font-size: 1.2em; font-weight: 700; } /* 斷線／異常：紅字再大一級 */
+.oc-sm { font-size: 15px; margin-top: -22px; } /* 電表標籤離圓點遠一點、往上抓 */
 .oc-path b { font-weight: 700; color: #1d4ed8; }
 .oc-focus { background: #edf4ff; box-shadow: 0 0 0 1px #b9d0ff; }
-.oc-focus b { font-weight: 700; color: #1d4ed8; font-size: 13px; }
+.oc-focus b { font-weight: 700; color: #1d4ed8; font-size: 17px; }
 `
 
 /* =====================================================================
@@ -1366,6 +1368,7 @@ function createEngine(host: HTMLDivElement): Engine {
   const resolution = new THREE.Vector2(1, 1)
   // 外部指定的高亮（台灣小地圖滑過）：實心琥珀光圈＋往外擴散的水平環
   const hl = new THREE.Group(); hl.visible = false; scene.add(hl)
+  const tmpLab = new THREE.Vector3(), labelSize = new WeakMap<HTMLElement, number[]>()
   const hlDisc = new THREE.Sprite(new THREE.SpriteMaterial({ map: discTex('#fde68a', '#f59e0b', ''), transparent: true, opacity: 0.55, depthWrite: false, fog: false }))
   hlDisc.renderOrder = -1; hl.add(hlDisc)
   const hlMat = new THREE.LineBasicMaterial({ color: '#f59e0b', transparent: true, depthWrite: false, fog: false })
@@ -1596,12 +1599,29 @@ function createEngine(host: HTMLDivElement): Engine {
     controls.update()
     checkGhostSide(now)
     renderer.render(scene, camera)
+    const lab: { el: HTMLElement; x: number; y: number; depth: number; rank: number; dim: number }[] = []
+    const { width: vw, height: vh } = labels.getSize()
     content?.labels.forEach(({ object, radius, context, origin }) => {
       const depth = placeLabel(object, object.position, radius, origin)
       const f = THREE.MathUtils.clamp((depth - fog.near) / (fog.far - fog.near), 0, 1)
-      object.element.style.opacity = ((1 - f * 0.72) * (view === 'top' && context ? 0.22 : 1)).toFixed(2)
+      const dim = (1 - f * 0.72) * (view === 'top' && context ? 0.22 : 1)
+      object.element.style.opacity = dim.toFixed(2)
+      const v = object.getWorldPosition(tmpLab).project(camera)
+      const el = object.element
+      lab.push({ el, x: (v.x + 1) / 2 * vw, y: (1 - v.y) / 2 * vh, depth, dim, rank: el.classList.contains('oc-focus') ? 2 : el.classList.contains('oc-path') ? 1 : 0 })
     })
     labels.render(scene, camera)
+    // 標籤避讓：重疊時只留優先的（選中＞路徑＞清楚的＞靠近鏡頭的），其他藏起來；滑過節點一樣看得到
+    const placed: number[][] = []
+    lab.sort((a, b) => b.rank - a.rank || b.dim - a.dim || a.depth - b.depth)
+    for (const L of lab) {
+      let sz = labelSize.get(L.el)
+      if (!sz) { const w = L.el.offsetWidth; if (!w) continue; sz = [w, L.el.offsetHeight, parseFloat(getComputedStyle(L.el).marginTop) || 0]; labelSize.set(L.el, sz) }
+      const box = [L.x - sz[0] / 2, L.y + sz[2], L.x + sz[0] / 2, L.y + sz[2] + sz[1]]
+      const hit = L.rank < 2 && placed.some((b) => box[0] < b[2] + 2 && box[2] > b[0] - 2 && box[1] < b[3] && box[3] > b[1])
+      L.el.style.visibility = hit ? 'hidden' : ''
+      if (!hit) placed.push(box)
+    }
   }
   loop()
 

@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>風格示意 B · 編輯型圖表（參考 lieflat-charts）</title>
+<style>
+  :root { --bg:#efeeea; --ink:#141414; --sub:#5f5f5b; --mute:#6f6e69; --hair:#d9d7d0; --card:#181818; }
+  * { box-sizing: border-box; margin: 0; }
+  body { background: var(--bg); color: var(--ink); font: 14px/1.6 Rubik, "Noto Sans TC", system-ui, sans-serif; padding: 56px 72px 72px; }
+  .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 56px 64px; max-width: 1360px; margin: 0 auto; }
+  .wide { grid-column: 1 / -1; display: grid; grid-template-columns: 260px 1fr; gap: 48px; }
+  h2 { font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+  .lede { color: var(--sub); font-size: 13px; }
+  .foot { margin-top: 18px; color: var(--mute); font-size: 11px; letter-spacing: .06em; }
+  .dark { background: var(--card); color: #f2f2ef; border-radius: 22px; padding: 32px 36px; }
+  .dark .lede { color: #a9a9a4; } .dark .foot { color: #8f8f8a; }
+  .prose { color: var(--sub); font-size: 13.5px; margin-top: 14px; }
+  .key { margin-top: 16px; display: grid; gap: 6px; font-size: 11px; letter-spacing: .04em; color: var(--sub); }
+  .key span::before { content: ''; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; vertical-align: 0; background: var(--ink); }
+  .key span.o::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--ink); }
+  .key span.l::before { width: 1px; height: 10px; border-radius: 0; background: var(--mute); }
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  svg text { font: 11px Rubik, "Noto Sans TC", sans-serif; fill: var(--sub); }
+  .dark svg text { fill: #a9a9a4; }
+  .grow { transform-box: fill-box; transform-origin: center; animation: pop .7s cubic-bezier(.2,.8,.2,1.2) both; }
+  .draw { stroke-dasharray: var(--len); stroke-dashoffset: var(--len); animation: draw 1.1s ease-out both; }
+  @keyframes pop { from { transform: scale(0); opacity: 0; } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @media (prefers-reduced-motion: reduce) { .grow, .draw { animation: none; stroke-dashoffset: 0; } }
+  @media (max-width: 1000px) { body { padding: 32px 20px; } .wrap, .wide { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <section>
+    <h2>十八個縣市，扇形展開</h2>
+    <p class="lede">一根輻條一個縣市 · 大點越外圈連線率越高 · 空心＝低於 90% · 小點＝過去 12 週</p>
+    <svg id="fan" viewBox="0 0 560 400" aria-label="縣市連線率扇形圖"></svg>
+    <p class="foot">LAUNCH FAN · MONO-EDITORIAL · AMI 戰情室（示意資料）</p>
+  </section>
+
+  <section class="dark">
+    <h2>哪裡在斷，堆疊排序</h2>
+    <p class="lede">斷線 DCU 依縣市 · 一點＝5 台 · 由少到多</p>
+    <svg id="cascade" viewBox="0 0 560 360" aria-label="斷線 DCU 點陣排序"></svg>
+    <p class="foot">DOT CASCADE · MONO-EDITORIAL · 斷線紀錄</p>
+  </section>
+
+  <section class="wide">
+    <div>
+      <h2>九十天像一條條碼</h2>
+      <p class="lede">全台 LP 讀表率 · 每日 · 9 月 – 12 月</p>
+      <p class="prose">每一根細線是一天，不管那天有沒有事。點是當天的讀表率，下面的莖只是重力。先看整片的質地，再看數字：低谷集中在颱風週和韌體更新那幾天。</p>
+      <div class="key"><span>平日</span><span class="o">假日</span><span class="l">一天</span><span>最低 3 天標註</span></div>
+    </div>
+    <div>
+      <svg id="barcode" viewBox="0 0 900 300" aria-label="九十天讀表率條碼圖"></svg>
+      <p class="foot">BARCODE LOLLIPOP · MONO-EDITORIAL · 讀表營運</p>
+    </div>
+  </section>
+</main>
+
+<script>
+const C = [['連江',85.6],['雲林',88.0],['台中',88.7],['台北',89.8],['澎湖',89.8],['桃園',91.0],['嘉市',91.2],['嘉縣',91.5],['宜蘭',91.7],['苗栗',92.1],['花蓮',92.4],['竹縣',92.6],['竹市',92.9],['新北',93.9],['基隆',94.2],['高雄',94.8],['台南',95.1],['彰化',95.6]]
+let seed = 11; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+const ns = 'http://www.w3.org/2000/svg'
+const el = (svg, tag, attrs, delay) => {
+  const e = document.createElementNS(ns, tag)
+  for (const k in attrs) e.setAttribute(k, attrs[k])
+  if (delay != null) e.style.animationDelay = delay + 'ms'
+  svg.appendChild(e); return e
+}
+
+// 扇形：輻條從左下往右上展開，點越大越健康
+const fan = document.getElementById('fan'), ox = 120, oy = 360
+C.forEach(([name, rate], i) => {
+  const a = -Math.PI * 0.08 - (i / (C.length - 1)) * Math.PI * 0.42
+  const R0 = 40, R1 = 290, dir = [Math.cos(a), Math.sin(a)]
+  const at = (r) => [ox + dir[0] * r, oy + dir[1] * r]
+  const [x0, y0] = at(R0), [x1, y1] = at(R1)
+  el(fan, 'line', { x1: x0, y1: y0, x2: x1, y2: y1, stroke: '#d9d7d0', 'stroke-width': 1 })
+  for (let w = 0; w < 12; w++) {
+    const [x, y] = at(R0 + 40 + w * 18)
+    el(fan, 'circle', { cx: x, cy: y, r: 1.6, fill: '#a7a6a0', class: 'grow' }, i * 40 + w * 25)
+  }
+  // 越健康離圓心越遠；低於 90% 的用空心圈標出來
+  const [bx, by] = at(R0 + 30 + (rate - 84) / 12 * 210)
+  el(fan, 'circle', rate < 90
+    ? { cx: bx, cy: by, r: 6, fill: '#efeeea', stroke: '#141414', 'stroke-width': 2, class: 'grow' }
+    : { cx: bx, cy: by, r: 4 + (rate - 90) * 0.8, fill: '#141414', class: 'grow' }, 300 + i * 60)
+  const [tx, ty] = at(R1 + 10)
+  const t = el(fan, 'text', { x: tx, y: ty, transform: `rotate(${a * 180 / Math.PI} ${tx} ${ty})` })
+  t.textContent = `${name} ${rate}`
+})
+
+// 點陣排序：每縣市斷線 DCU 數，一點＝5 台，頂端大白點標數字
+const cas = document.getElementById('cascade')
+const off = C.map(([n, r]) => [n, Math.round((100 - r) * 3.4 + rnd() * 6)]).sort((a, b) => a[1] - b[1])
+off.forEach(([n, v], i) => {
+  const x = 40 + i * 28, base = 320 - i * 9, dots = Math.ceil(v / 5)
+  for (let d = 0; d < dots; d++) el(cas, 'circle', { cx: x, cy: base - d * 7, r: 1.8, fill: '#8f8f8a', class: 'grow' }, i * 50 + d * 18)
+  const top = base - dots * 7 - 8
+  el(cas, 'circle', { cx: x, cy: top, r: 5, fill: '#f2f2ef', class: 'grow' }, i * 50 + dots * 18)
+  const lab = el(cas, 'text', { x, y: top - 12, 'text-anchor': 'middle', style: 'fill:#f2f2ef;font-weight:600' }); lab.textContent = v
+  const nm = el(cas, 'text', { x, y: base + 18, 'text-anchor': 'end', transform: `rotate(-90 ${x} ${base + 18})` }); nm.textContent = n
+})
+
+// 條碼棒棒糖：90 天
+const bc = document.getElementById('barcode'), N = 90, days = []
+for (let d = 0; d < N; d++) {
+  let v = 82 + Math.sin(d / 9) * 2.6 + Math.sin(d / 3.1) * .8 + (rnd() - .5) * 1.6
+  if (d >= 38 && d <= 41) v -= 5 + rnd() * 2   // 颱風週
+  if (d === 66) v -= 4                          // 韌體更新
+  days.push(v)
+}
+const y = (v) => 270 - (v - 72) * 18, step = 860 / (N - 1)
+// 最低的 3 天，彼此至少隔 7 天，標籤才不會疊在一起
+const lows = []
+for (const d of [...days.keys()].sort((a, b) => days[a] - days[b])) { if (lows.every((x) => Math.abs(x - d) >= 7)) lows.push(d); if (lows.length === 3) break }
+days.forEach((v, d) => {
+  const x = 20 + d * step, weekend = d % 7 >= 5
+  el(bc, 'line', { x1: x, y1: 10, x2: x, y2: 280, stroke: '#e1dfd8', 'stroke-width': 1 })
+  const stem = el(bc, 'line', { x1: x, y1: y(v), x2: x, y2: y(v) + 26, stroke: '#141414', 'stroke-width': 1.2, class: 'draw', style: '--len:26' }); stem.style.animationDelay = d * 12 + 'ms'
+  el(bc, 'circle', { cx: x, cy: y(v), r: lows.includes(d) ? 4.5 : 2.6, fill: weekend ? '#efeeea' : '#141414', stroke: '#141414', 'stroke-width': 1.2, class: 'grow' }, d * 12)
+  if (lows.includes(d)) { const t = el(bc, 'text', { x, y: y(v) + 46, 'text-anchor': 'middle', style: 'fill:#141414;font-weight:600' }); t.textContent = v.toFixed(1) + '%' }
+})
+;[['9 月', 0], ['10 月', 30], ['11 月', 61]].forEach(([m, d]) => { const t = el(bc, 'text', { x: 20 + d * step, y: 298 }); t.textContent = m })
+</script>
+</body>
+</html>

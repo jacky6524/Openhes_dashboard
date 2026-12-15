@@ -16,7 +16,7 @@ export function ConeLevelTimeline({ levels, reading, onRoot }: Props) {
 
   return (
     <nav className="cone-level-timeline" aria-label="層級路徑"
-      style={{ '--cone-level-color': color, '--cone-level-text': textColor, '--cone-level-current': current + 1 } as CSSProperties}>
+      style={{ '--cone-level-color': color, '--cone-level-text': textColor, '--cone-level-current': current + 1, '--cone-level-count': levels.length + 1 } as CSSProperties}>
       <ol>
         <li aria-current={current === -1 ? 'location' : undefined} data-visited="true">
           <button type="button" className="cone-level-step" onClick={onRoot} title="回到全台" aria-label={`回到全台，${reading.caption} ${reading.text}`}>

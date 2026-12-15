@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>風格示意 A · 光環動態（參考 haloflux）</title>
+<style>
+  :root { --bg:#0a0b0d; --panel:#111317; --line:#262a31; --ink:#e9ebef; --sub:#9aa0ab; --dim:#80868f; --pink:#ff8fb6; --mint:#7de3c3; --red:#ff4d5e; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--ink); font: 12px/1.45 ui-monospace, "SF Mono", Menlo, "Noto Sans TC", monospace; }
+  body { display: grid; grid-template-rows: auto 1fr auto; min-height: 100vh; }
+  header { display: grid; grid-template-columns: 1.4fr repeat(5, 1fr); gap: 28px; padding: 16px 22px 0; }
+  .brand b { display: block; font-size: 18px; letter-spacing: .06em; }
+  .brand span { color: var(--sub); font-size: 11px; letter-spacing: .14em; }
+  .kpi { border-bottom: 2px solid var(--line); padding-bottom: 8px; position: relative; }
+  .kpi small { display: block; color: var(--sub); font-size: 11px; letter-spacing: .16em; }
+  .kpi strong { font-size: 15px; font-variant-numeric: tabular-nums; }
+  .kpi i { position: absolute; left: 0; bottom: -2px; height: 2px; background: var(--ink); width: var(--w); transition: width 1.6s cubic-bezier(.2,.7,.2,1); }
+  .kpi.warn strong { color: var(--pink); }
+  .stage { position: relative; min-height: 470px; overflow: hidden; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  .tag { position: absolute; border: 1px solid #3a3f48; background: #0d0f12cc; padding: 6px 10px; font-size: 11px; }
+  .tag small { display: block; color: var(--sub); font-size: 11px; letter-spacing: .14em; }
+  .status { position: absolute; right: 22px; bottom: 16px; text-align: right; }
+  .status b { font-size: 13px; }
+  .status span { display: block; color: var(--sub); font-size: 11px; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; padding: 10px 14px 14px; }
+  .p { background: var(--panel); border: 1px solid var(--line); padding: 10px 12px; min-height: 140px; display: flex; flex-direction: column; }
+  .p h3 { font-size: 11px; letter-spacing: .12em; margin-bottom: 8px; font-weight: 700; }
+  .p footer { margin-top: auto; color: var(--dim); font-size: 11px; padding-top: 6px; }
+  .feed div { display: grid; grid-template-columns: 34px 44px 1fr; gap: 6px; color: var(--sub); white-space: nowrap; overflow: hidden; }
+  .feed b { color: var(--ink); } .feed .off { color: var(--red); } .feed .ok { color: var(--mint); } .feed .mis { color: var(--pink); }
+  .dcus { display: grid; grid-template-columns: 1fr 1fr; gap: 3px 14px; }
+  .dcus div { display: grid; grid-template-columns: 62px 1fr 40px; gap: 6px; align-items: center; color: var(--sub); }
+  .bar { display: flex; gap: 2px; } .bar i { width: 7px; height: 7px; background: #2b3038; } .bar i.on { background: var(--mint); } .bar i.bad { background: var(--pink); }
+  .heat { display: grid; grid-template-columns: 54px repeat(24, 1fr); gap: 2px; font-size: 11px; color: var(--sub); }
+  .heat i { height: 9px; }
+  svg text { fill: var(--sub); font: 11px ui-monospace, monospace; }
+  @media (max-width: 1000px) { header { grid-template-columns: 1fr 1fr; } .grid { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><b>OpenHES / AMI 戰情室</b><span>DCU 連線 → 電表讀表 → 異常追蹤（示意資料）</span></div>
+  <div class="kpi"><small>DCU</small><strong>6,694</strong><i style="--w:100%"></i></div>
+  <div class="kpi"><small>DCU 連線率</small><strong>91.6%</strong><i style="--w:91.6%"></i></div>
+  <div class="kpi"><small>電表</small><strong>211,964</strong><i style="--w:86.8%"></i></div>
+  <div class="kpi warn"><small>斷線電表</small><strong>27,934</strong><i style="--w:13.2%"></i></div>
+  <div class="kpi warn"><small>歸屬錯誤</small><strong>2,623</strong><i style="--w:6%"></i></div>
+</header>
+
+<section class="stage" aria-label="全台縣市光環">
+  <canvas id="ring"></canvas>
+  <div class="tag" style="left:72%;top:10%"><small>LP 讀表率</small>Σ 讀表 / 應讀 = 82.0%</div>
+  <div class="status"><b>563 / 6,694 DCU 斷線 · 5 縣市 &lt; 90%</b><span>每 5 分鐘同步 · 共用事件匯流</span></div>
+</section>
+
+<section class="grid">
+  <div class="p"><h3>事件串流</h3><div class="feed" id="feed"></div><footer>DCU 心跳 → 電表回報 → 歸屬比對</footer></div>
+  <div class="p"><h3>讀表緩衝 · 24 小時</h3><svg id="spark" viewBox="0 0 300 100" preserveAspectRatio="none" style="flex:1;width:100%"></svg><footer>LP 讀表率，每小時一點</footer></div>
+  <div class="p"><h3>18 縣市 / DCU 狀態</h3><div class="dcus" id="dcus"></div><footer>每格＝10% DCU，粉紅＝斷線</footer></div>
+  <div class="p"><h3>縣市 × 時段 斷線熱度</h3><div class="heat" id="heat"></div><footer>越亮＝該小時斷線 DCU 越多</footer></div>
+</section>
+
+<script>
+const C = [['連江縣',85.6],['雲林縣',88.0],['台中市',88.7],['台北市',89.8],['澎湖縣',89.8],['桃園市',91.0],['嘉義市',91.2],['嘉義縣',91.5],['宜蘭縣',91.7],['苗栗縣',92.1],['花蓮縣',92.4],['新竹縣',92.6],['新竹市',92.9],['新北市',93.9],['基隆市',94.2],['高雄市',94.8],['台南市',95.1],['彰化縣',95.6]]
+let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+// 中央光環：每個縣市一段弧，越健康越亮；斷線多的縣市噴出粉紅粒子
+const cv = document.getElementById('ring'), g = cv.getContext('2d')
+let W, H, dpr, parts = [], lines = []
+function size() {
+  dpr = Math.min(devicePixelRatio, 2); W = cv.clientWidth; H = cv.clientHeight
+  cv.width = W * dpr; cv.height = H * dpr; g.setTransform(dpr, 0, 0, dpr, 0, 0)
+  lines = Array.from({ length: 420 }, () => ({ x: rnd() * W * 0.42, y: rnd() * H, a: rnd() * Math.PI, l: 10 + rnd() * 60, o: .05 + rnd() * .25 }))
+}
+addEventListener('resize', size); size()
+function spawn() {
+  const i = Math.floor(rnd() * C.length), bad = C[i][1] < 90
+  const a = -Math.PI / 2 + (i + .5) / C.length * Math.PI * 2
+  parts.push({ a: a + (rnd() - .5) * .25, r: 0, v: 1.2 + rnd() * 3.5, len: 8 + rnd() * 40, bad, life: 1 })
+}
+function frame(t) {
+  g.clearRect(0, 0, W, H)
+  const cx = W * .46, cy = H * .52, R = Math.min(H * .36, W * .22)
+  // 左側雜訊線場：未分類的原始讀表
+  for (const l of lines) {
+    const k = reduce ? 0 : Math.sin(t / 2200 + l.x) * .3
+    g.strokeStyle = `rgba(200,205,215,${l.o})`; g.beginPath()
+    g.moveTo(l.x, l.y); g.lineTo(l.x + Math.cos(l.a + k) * l.l, l.y + Math.sin(l.a + k) * l.l); g.stroke()
+  }
+  // 往外的粒子流
+  if (!reduce) for (let n = 0; n < 6; n++) spawn()
+  parts = parts.filter((p) => p.life > 0)
+  for (const p of parts) {
+    p.r += p.v; p.life -= .006
+    const r0 = R + 18 + p.r, x0 = cx + Math.cos(p.a) * r0, y0 = cy + Math.sin(p.a) * r0
+    g.strokeStyle = p.bad ? `rgba(255,143,182,${p.life * .9})` : `rgba(235,238,245,${p.life * .55})`
+    g.lineWidth = p.bad ? 2 : 1.2; g.beginPath(); g.moveTo(x0, y0)
+    g.lineTo(cx + Math.cos(p.a) * (r0 + p.len), cy + Math.sin(p.a) * (r0 + p.len)); g.stroke()
+  }
+  // 光環：18 段
+  const spin = reduce ? 0 : t / 40000
+  C.forEach(([name, rate], i) => {
+    const a0 = -Math.PI / 2 + i / C.length * Math.PI * 2 + spin, a1 = a0 + Math.PI * 2 / C.length - .02
+    const k = (rate - 84) / 12
+    g.lineWidth = 18; g.strokeStyle = rate < 90 ? `rgba(255,77,94,${.55 + .35 * Math.sin(t / 300 + i)})` : `rgba(230,233,240,${.25 + k * .6})`
+    g.beginPath(); g.arc(cx, cy, R, a0, a1); g.stroke()
+    // 刻度：每段 10 條，代表 DCU 數
+    g.lineWidth = 1; g.strokeStyle = 'rgba(160,166,178,.5)'
+    for (let q = 0; q < 10; q++) { const a = a0 + (a1 - a0) * q / 9; g.beginPath(); g.moveTo(cx + Math.cos(a) * (R - 18), cy + Math.sin(a) * (R - 18)); g.lineTo(cx + Math.cos(a) * (R - 26), cy + Math.sin(a) * (R - 26)); g.stroke() }
+    const am = (a0 + a1) / 2, lx = cx + Math.cos(am) * (R + 34), ly = cy + Math.sin(am) * (R + 34)
+    g.fillStyle = rate < 90 ? '#ff8fb6' : '#9aa0aa'; g.font = '11px ui-monospace, "Noto Sans TC", monospace'
+    g.textAlign = Math.cos(am) > .2 ? 'left' : Math.cos(am) < -.2 ? 'right' : 'center'
+    g.fillText(`${name} ${rate}`, lx, ly + 3)
+  })
+  g.strokeStyle = 'rgba(120,126,138,.6)'; g.lineWidth = 1
+  g.beginPath(); g.arc(cx, cy, R - 34, 0, Math.PI * 2); g.stroke()
+  g.fillStyle = '#e9ebef'; g.textAlign = 'center'; g.font = '700 34px ui-monospace, monospace'; g.fillText('91.6%', cx, cy + 6)
+  g.fillStyle = '#7d838e'; g.font = '11px ui-monospace, "Noto Sans TC", monospace'; g.fillText('全台 DCU 連線率', cx, cy + 26)
+  requestAnimationFrame(frame)
+}
+requestAnimationFrame(frame)
+
+// 事件串流：持續往上捲
+const kinds = [['off', '斷線', 'DCU-{d} 心跳逾時'], ['ok', '復歸', 'DCU-{d} 重新連線'], ['mis', '錯歸', '電表 {m} 連到 DCU-{d}'], ['ok', '讀表', 'DCU-{d} 回報 36 具']]
+const feed = document.getElementById('feed'); let seq = 940
+function pushEvent() {
+  const [cls, verb, txt] = kinds[Math.floor(rnd() * kinds.length)]
+  const row = document.createElement('div')
+  row.innerHTML = `<span>${seq++}</span><b class="${cls}">${verb}</b><span>${txt.replace('{d}', 100 + Math.floor(rnd() * 6500)).replace('{m}', 'KT19' + String(Math.floor(rnd() * 999999)).padStart(6, '0'))}</span>`
+  feed.appendChild(row); while (feed.children.length > 8) feed.firstChild.remove()
+}
+for (let i = 0; i < 8; i++) pushEvent()
+if (!reduce) setInterval(pushEvent, 900)
+
+// 讀表緩衝折線
+const pts = Array.from({ length: 24 }, (_, i) => 78 + Math.sin(i / 3) * 4 + rnd() * 3)
+document.getElementById('spark').innerHTML =
+  `<polyline fill="none" stroke="#e9ebef" stroke-width="1.2" points="${pts.map((v, i) => `${i / 23 * 300},${100 - (v - 70) * 6}`).join(' ')}"/>` +
+  pts.map((v, i) => v < 79 ? `<circle cx="${i / 23 * 300}" cy="${100 - (v - 70) * 6}" r="2.6" fill="#ff8fb6"/>` : '').join('') +
+  `<text x="2" y="10">90%</text><text x="2" y="96">74%</text>`
+
+// 18 縣市 DCU 狀態格
+document.getElementById('dcus').innerHTML = C.slice(0, 12).map(([n, r]) => {
+  const on = Math.round(r / 10), cells = Array.from({ length: 10 }, (_, q) => `<i class="${q < on - 1 ? 'on' : q < on ? '' : 'bad'}"></i>`).join('')
+  return `<div><span>${n}</span><span class="bar">${cells}</span><span>${r}%</span></div>`
+}).join('')
+
+// 熱度格
+document.getElementById('heat').innerHTML = C.slice(0, 8).map(([n, r]) =>
+  `<span>${n}</span>` + Array.from({ length: 24 }, (_, h) => {
+    const v = Math.max(0, (92 - r) / 8 + Math.sin(h / 4 + r) * .3 + rnd() * .3)
+    return `<i style="background:rgba(255,143,182,${Math.min(1, v).toFixed(2)})"></i>`
+  }).join('')).join('')
+</script>
+</body>
+</html>

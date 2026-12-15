@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>風格示意 C · 放射拼布立體樹（參考 lieflat-charts Radial Patchwork）</title>
+<style>
+  /* 戰情室操作版的標準色 */
+  :root { --bg:#f7f2f3; --text:#1f2329; --sub:#5b6068; --line:#ddd2d5; --accent:#6a50e8;
+    --green:#9DD39F; --yellow:#FDC700; --red:#DE1A1A; --gray:#647170; --blue:#3563e9;
+    --green-t:#357F38; --yellow-t:#8A6A00; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { background: var(--bg); color: var(--text); font: 14px/1.5 Rubik, "Noto Sans TC", sans-serif; overflow: hidden; user-select: none; }
+  #chart { position: fixed; inset: 0; width: 100%; height: 100%; cursor: grab; }
+  #chart.drag { cursor: grabbing; }
+  svg text { font-family: Rubik, "Noto Sans TC", sans-serif; paint-order: stroke; stroke: #f7f2f3; stroke-width: 4px; stroke-linejoin: round; }
+  .wedge { cursor: pointer; transition: fill-opacity .2s; }
+  .wedge:hover { fill-opacity: .62; }
+  .grow { transform-box: view-box; transform-origin: 0 0; animation: grow .8s cubic-bezier(.2,.8,.2,1) both; }
+  @keyframes grow { from { transform: scale(.15); opacity: 0; } }
+
+  .logo { position: fixed; left: 20px; top: 50%; transform: translateY(-50%); height: 44px; }
+  .back[hidden] { display: none; }
+  .back { position: fixed; left: 16px; top: 16px; font-size: 14px; font-weight: 600; background: none; border: 0; color: var(--text); cursor: pointer; display: flex; gap: 6px; align-items: center; }
+  .side { position: fixed; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 14px; max-width: 340px; }
+  .side[data-side="left"] { left: 28px; align-items: flex-start; }
+  .side[data-side="right"] { right: 28px; align-items: flex-end; text-align: right; }
+  .where small { display: block; font-size: 14px; color: var(--sub); }
+  .where h2 { font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -.01em; }
+  .pager { display: flex; align-items: center; gap: 10px; font-size: 16px; color: var(--sub); }
+  .pager b { color: var(--text); font-size: 18px; }
+  .pager button { background: none; border: 0; font-size: 20px; color: var(--text); cursor: pointer; padding: 0 4px; }
+  .pager button:disabled { opacity: .3; cursor: default; }
+  .legend { display: flex; gap: 14px; font-size: 12px; color: var(--sub); }
+  .legend i { display: inline-block; width: 14px; height: 10px; margin-right: 5px; vertical-align: -1px; }
+  .detail { font-size: 13px; color: var(--sub); display: grid; grid-template-columns: auto auto; gap: 2px 14px; }
+  .detail b { color: var(--text); font-weight: 500; }
+  .tools { position: fixed; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 18px; font-size: 13px; color: var(--sub); }
+  .tools span { display: flex; gap: 5px; align-items: center; }
+  .tools .on { color: var(--red); font-weight: 600; border-bottom: 2px solid var(--red); }
+  .tools .mode { cursor: pointer; }
+  .center-dot { cursor: pointer; transition: r .15s; }
+  .center-dot:hover { filter: brightness(1.15); }
+  .tools .sep { width: 1px; height: 18px; background: var(--line); }
+  .hint { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); font-size: 12px; color: var(--sub); }
+  .tip { position: fixed; pointer-events: none; background: var(--text); color: #fff; font-size: 13px; padding: 6px 10px; border-radius: 4px; white-space: nowrap; opacity: 0; transition: opacity .12s; }
+  .tip b { display: block; }
+  @media (prefers-reduced-motion: reduce) { .grow { animation: none; } }
+</style>
+</head>
+<body>
+<svg id="chart" aria-label="放射拼布立體樹"></svg>
+<img class="logo" id="logo" src="data:image/png;base64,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" alt="OpenHES">
+<button class="back" id="back" hidden>← <span></span></button>
+<aside class="side" id="side" data-side="left"></aside>
+<nav class="tools" aria-label="工具">
+  <span>ⓘ 說明</span><span>▦ 地圖與排行</span><span>◔ 指標</span><i class="sep"></i>
+  <span>⌕</span><span id="m-explore" class="mode">◎ 探索</span><span id="m-top" class="mode on">⊙ 俯視</span><span>⊕</span><span>☰ 篩選</span>
+</nav>
+<div class="tip" id="tip"></div>
+
+<script>
+// ---------- 示意資料（假的） ----------
+const COUNTIES = [['連江縣',85.6],['雲林縣',88.0],['台中市',88.7],['台北市',89.8],['澎湖縣',89.8],['桃園市',91.0],['嘉義市',91.2],['嘉義縣',91.5],['宜蘭縣',91.7],['苗栗縣',92.1],['花蓮縣',92.4],['新竹縣',92.6],['新竹市',92.9],['新北市',93.9],['基隆市',94.2],['高雄市',94.8],['台南市',95.1],['彰化縣',95.6]]
+const SIZE = { 新北市: 31800, 台中市: 26400, 台北市: 24100, 高雄市: 22500, 桃園市: 19800, 台南市: 18900, 彰化縣: 12000, 雲林縣: 9800 }
+const AREAS = ['板橋區', '三重區', '中和區', '新莊區', '土城區', '蘆洲區', '樹林區', '汐止區', '鶯歌區', '五股區']
+const hash = (s, k = 0) => { let h = 2166136261 ^ k; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return ((h >>> 0) % 10000) / 10000 }
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v))
+const node = (name, rate, meters, extra = {}) => ({ name, rate: +rate.toFixed(1), meters, ...extra })
+const LEVEL = ['全台', '縣市', '區處', 'DCU', '電表']
+function childrenOf(path) {
+  const p = path[path.length - 1], d = path.length
+  if (d === 1) return COUNTIES.map(([n, r]) => node(n, r, SIZE[n] ?? 3000 + Math.round(hash(n) * 7000)))
+  const n = d === 2 ? 2 + Math.floor(hash(p.name, 1) * 4) : d === 3 ? 30 + Math.floor(hash(p.name, 2) * 90) : 36 + Math.floor(hash(p.name, 3) * 50)
+  return Array.from({ length: n }, (_, i) => {
+    const key = p.name + i, spread = [0, 0, 7, 16, 30][d]
+    if (d === 4) { const on = hash(key, 9) > (100 - p.rate) / 40; return node(`KT19${String(Math.floor(hash(key, 4) * 1e6)).padStart(6, '0')}`, on ? 100 : 0, 1, { off: !on }) }
+    const r = clamp(p.rate + (hash(key, 5) - .5) * spread * .8, 60, 100)
+    return node(d === 2 ? `${p.name.slice(0, 2)}${'東西南北中'[i % 5]}區處` : `DCU-${1000 + Math.floor(hash(key, 6) * 8999)}`,
+      r, Math.round(p.meters / n * (.4 + hash(key, 7) * 1.2)), d === 3 ? { area: AREAS[Math.floor(hash(key, 8) * AREAS.length)] } : {})
+  }).sort((a, b) => a.rate - b.rate)
+}
+// 標準色分級
+const grade = (n) => n.off ? 'var(--red)' : n.rate >= 97 ? 'var(--green)' : n.rate >= 90 ? 'var(--yellow)' : 'var(--red)'
+const gradeText = (n) => n.off ? 'var(--red)' : n.rate >= 97 ? 'var(--green-t)' : n.rate >= 90 ? 'var(--yellow-t)' : 'var(--red)'
+
+// ---------- 狀態 ----------
+const PAGE = 36
+let path = [node('全台', 91.6, 211964)], page = 0, rot = 0, vel = 0, focusMeter = null
+const svg = document.getElementById('chart'), tip = document.getElementById('tip'), side = document.getElementById('side')
+const ns = 'http://www.w3.org/2000/svg'
+const el = (tag, a, parent) => { const e = document.createElementNS(ns, tag); for (const k in a) e.setAttribute(k, a[k]); (parent ?? svg).appendChild(e); return e }
+const arc = (a0, a1, r0, r1) => {
+  const p = (a, r) => `${(Math.sin(a) * r).toFixed(2)} ${(-Math.cos(a) * r).toFixed(2)}`, big = a1 - a0 > Math.PI ? 1 : 0
+  return `M${p(a0, r0)}L${p(a0, r1)}A${r1} ${r1} 0 ${big} 1 ${p(a1, r1)}L${p(a1, r0)}A${r0} ${r0} 0 ${big} 0 ${p(a0, r0)}Z`
+}
+let spinG = null, mode = 'top', anim = true
+
+function draw() {
+  const depth = path.length, W = innerWidth, H = innerHeight, shift = depth > 1 ? Math.min(220, W * .12) : 0
+  const R = Math.min((W - shift * 2) * .3, H * .38), R0 = R * .07
+  svg.setAttribute('viewBox', `${-W / 2 - shift} ${-H / 2} ${W} ${H}`); svg.innerHTML = ''
+  const all = childrenOf(path)
+  const pages = Math.ceil(all.length / PAGE), rows = all.slice(page * PAGE, page * PAGE + PAGE)
+  const max = Math.max(...rows.map((d) => d.meters))
+  if (mode === 'explore') { drawExplore(rows, R, R0, depth, max) } else {
+  // 外圈刻度與虛線同心圓
+  const deco = el('g', {})
+  for (let i = 0; i < 72; i++) { const a = i / 72 * Math.PI * 2, r1 = R + 16, r2 = r1 + (i % 6 ? 4 : 9); el('line', { x1: Math.sin(a) * r1, y1: -Math.cos(a) * r1, x2: Math.sin(a) * r2, y2: -Math.cos(a) * r2, stroke: '#cbbfc2' }, deco) }
+  ;[.4, .7, 1].forEach((k) => el('circle', { cx: 0, cy: 0, r: R0 + (R - R0) * k, fill: 'none', stroke: '#e3d8db', 'stroke-dasharray': '2 5' }, deco))
+  // 扇形：互相疊出色塊
+  spinG = el('g', { transform: `rotate(${rot})` })
+  const n = rows.length, slot = Math.PI * 2 / n, meterLv = depth >= 4
+  rows.forEach((c, i) => {
+    const mid = i * slot, w = meterLv ? slot * .82 : slot * (1.25 + hash(c.name, 11) * .5)
+    const reach = meterLv ? R * (c.off ? .98 : .72) : R0 + (R - R0) * Math.sqrt(c.meters / max)
+    const focus = focusMeter === c.name
+    const pth = el('path', { d: arc(mid - w / 2, mid + w / 2, R0, reach), fill: focus ? 'var(--blue)' : grade(c), 'fill-opacity': focus ? .85 : meterLv ? .55 : .32,
+      class: anim ? 'wedge grow' : 'wedge' }, spinG)
+    pth.style.animationDelay = `${i * (450 / n)}ms`
+    pth.addEventListener('mousemove', (e) => { tip.innerHTML = `<b>${c.name}</b>${c.off ? '斷線' : meterLv ? '連線' : `連線率 ${c.rate}% · 電表 ${c.meters.toLocaleString()}`}`; tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px'; tip.style.opacity = 1 })
+    pth.addEventListener('mouseleave', () => { tip.style.opacity = 0 })
+    pth.addEventListener('click', () => { if (moved) return; tip.style.opacity = 0; pick(c) })
+    // 標籤沿著扇形尖端往外
+    if (n <= 24 || i < 6 || focus) {
+      const lr = Math.max(reach, R0 + 30) + 12, t = el('text', { 'font-size': meterLv ? 11 : 12, fill: focus ? 'var(--blue)' : gradeText(c), 'font-weight': c.rate < 90 || focus ? 600 : 400 }, spinG)
+      t.dataset.a = mid; t.dataset.r = lr; t.textContent = meterLv ? c.name.slice(-6) : `${c.name} ${c.rate}`
+    }
+  })
+  placeLabels()
+  }
+  // 中心＝目前層級
+  const here = path[path.length - 1], up = mode === 'explore', cy = up ? 40 - R * (TILT + .45) - 46 : 0
+  if (up) el('line', { x1: 0, y1: 40, x2: 0, y2: cy, stroke: 'var(--blue)', 'stroke-opacity': .5, 'stroke-dasharray': '3 3' })
+  const dot = el('circle', { cx: 0, cy, r: R0 * .55, fill: 'var(--blue)', class: path.length > 1 || focusMeter ? 'center-dot' : '' })
+  if (path.length > 1 || focusMeter) {
+    el('title', {}, dot).textContent = '回上一層'
+    dot.addEventListener('click', () => { if (!moved) document.getElementById('back').click() })
+  }
+  el('circle', { cx: 0, cy, r: R0 * .55 + 5, fill: 'none', stroke: 'var(--blue)', 'stroke-opacity': .35, 'stroke-width': 3 })
+  const ct = el('text', { x: 0, y: up ? cy - R0 * .55 - 26 : cy + R0 * .55 + 22, 'text-anchor': 'middle', 'font-size': 13, 'font-weight': 700, fill: 'var(--blue)' }); ct.textContent = here.name
+  const cr = el('text', { x: 0, y: up ? cy - R0 * .55 - 11 : cy + R0 * .55 + 37, 'text-anchor': 'middle', 'font-size': 11, fill: 'var(--sub)' }); cr.textContent = `${here.rate}%`
+  drawSide(all, pages)
+  anim = true
+}
+
+/* ---------- 探索：把圓盤斜放，每塊扇形依斷線程度長高 ---------- */
+const TILT = .46
+function drawExplore(rows, R, R0, depth, max) {
+  const n = rows.length, slot = Math.PI * 2 / n, meterLv = depth >= 4, HMAX = R * .45, spin = rot * Math.PI / 180
+  const P = (a, r, z = 0) => [Math.sin(a) * r, -Math.cos(a) * r * TILT - z]
+  const poly = (pts) => 'M' + pts.map((p) => p.map((v) => v.toFixed(1)).join(' ')).join('L') + 'Z'
+  const arcPts = (a0, a1, r, z, k = 10) => Array.from({ length: k + 1 }, (_, i) => P(a0 + (a1 - a0) * i / k, r, z))
+  // 地面：橢圓刻度與同心圓
+  const deco = el('g', { transform: 'translate(0, 40)' })
+  ;[.4, .7, 1].forEach((k) => el('ellipse', { cx: 0, cy: 0, rx: R0 + (R - R0) * k, ry: (R0 + (R - R0) * k) * TILT, fill: 'none', stroke: '#e3d8db', 'stroke-dasharray': '2 5' }, deco))
+  for (let i = 0; i < 72; i++) { const a = i / 72 * Math.PI * 2 + spin, [x1, y1] = P(a, R + 16), [x2, y2] = P(a, R + 16 + (i % 6 ? 4 : 9)); el('line', { x1, y1, x2, y2, stroke: '#cbbfc2' }, deco) }
+  spinG = el('g', { transform: 'translate(0, 40)' })
+  // 由遠到近畫（畫家演算法）
+  const items = rows.map((c, i) => ({ c, i, aa: i * slot + spin })).sort((p, q) => -Math.cos(p.aa) - -Math.cos(q.aa))
+  for (const { c, i, aa } of items) {
+    const w = slot * .86, a0 = aa - w / 2, a1 = aa + w / 2
+    const r1 = meterLv ? R * .86 : R0 + (R - R0) * Math.sqrt(c.meters / max)
+    const h = meterLv ? (c.off ? HMAX : HMAX * .1) : HMAX * clamp((100 - c.rate) / 14, .05, 1)
+    const focus = focusMeter === c.name, col = focus ? 'var(--blue)' : grade(c)
+    const g = el('g', { class: anim ? 'wedge grow' : 'wedge' }, spinG); g.style.animationDelay = `${i * (450 / n)}ms`
+    const wall = (pts, shade) => { el('path', { d: poly(pts), fill: col, 'fill-opacity': .42 }, g); el('path', { d: poly(pts), fill: '#1f2329', 'fill-opacity': shade * .45 }, g) }
+    const outer = () => wall([...arcPts(a0, a1, r1, 0), ...arcPts(a0, a1, r1, h).reverse()], .22)
+    const inner = () => wall([...arcPts(a0, a1, R0, 0, 3), ...arcPts(a0, a1, R0, h, 3).reverse()], .3)
+    const far = Math.cos(aa) > 0
+    if (far) outer(); else inner()
+    wall([P(a0, R0), P(a0, r1), P(a0, r1, h), P(a0, R0, h)], .34)
+    wall([P(a1, R0), P(a1, r1), P(a1, r1, h), P(a1, R0, h)], .34)
+    if (far) inner(); else outer()
+    el('path', { d: poly([...arcPts(a0, a1, R0, h, 3), ...arcPts(a0, a1, r1, h).reverse()]), fill: col, 'fill-opacity': focus ? .95 : .6 }, g)
+    g.addEventListener('mousemove', (e) => { tip.innerHTML = `<b>${c.name}</b>${c.off ? '斷線' : meterLv ? '連線' : `連線率 ${c.rate}% · 電表 ${c.meters.toLocaleString()}`}`; tip.style.left = e.clientX + 14 + 'px'; tip.style.top = e.clientY + 14 + 'px'; tip.style.opacity = 1 })
+    g.addEventListener('mouseleave', () => { tip.style.opacity = 0 })
+    g.addEventListener('click', () => { if (moved) return; tip.style.opacity = 0; pick(c) })
+    if (n <= 24 || i < 6 || focus) {
+      const [x, y] = P(aa, r1 + 8, h), t = el('text', { x, y: y - 6, 'font-size': meterLv ? 11 : 12, fill: focus ? 'var(--blue)' : gradeText(c), 'font-weight': c.rate < 90 || focus ? 600 : 400,
+        'text-anchor': Math.sin(aa) > .25 ? 'start' : Math.sin(aa) < -.25 ? 'end' : 'middle' }, spinG)
+      t.textContent = meterLv ? c.name.slice(-6) : `${c.name} ${c.rate}`
+    }
+  }
+}
+const setMode = (m) => { mode = m; document.getElementById('m-explore').classList.toggle('on', m === 'explore'); document.getElementById('m-top').classList.toggle('on', m === 'top'); draw() }
+document.getElementById('m-explore').onclick = () => setMode('explore')
+document.getElementById('m-top').onclick = () => setMode('top')
+// 旋轉：俯視轉整個群組；探索要重畫才有正確的遠近
+const applySpin = () => { if (mode === 'explore') { anim = false; draw() } else { spinG?.setAttribute('transform', `rotate(${rot})`); placeLabels() } }
+// 標籤在旋轉後保持水平，左右半邊各自靠外對齊
+function placeLabels() {
+  spinG?.querySelectorAll('text').forEach((t) => {
+    const a0 = +t.dataset.a, r = +t.dataset.r, x = Math.sin(a0) * r, y = -Math.cos(a0) * r, a = a0 + rot * Math.PI / 180
+    t.setAttribute('x', x); t.setAttribute('y', y + 4)
+    t.setAttribute('transform', `rotate(${-rot} ${x} ${y})`)
+    t.setAttribute('text-anchor', Math.sin(a) > .2 ? 'start' : Math.sin(a) < -.2 ? 'end' : 'middle')
+  })
+}
+function drawSide(all, pages) {
+  const depth = path.length
+  document.getElementById('logo').hidden = depth > 1
+  const back = document.getElementById('back'); back.hidden = depth === 1 && !focusMeter
+  back.querySelector('span').textContent = focusMeter ? `回 ${path[path.length - 1].name}` : depth > 1 ? `回 ${path[path.length - 2].name}` : ''
+  if (depth === 1) { side.innerHTML = legend(); side.dataset.side = 'right'; return }
+  const names = path.slice(1).map((p) => p.name), dcu = depth >= 4 ? path[3] : null
+  const big = [names[1], dcu?.area].filter(Boolean)
+  const m = focusMeter ? all.find((x) => x.name === focusMeter) : null
+  side.dataset.side = 'left'
+  side.innerHTML = `
+    <div class="where">${big.length ? `<small>${names[0]}</small>` : ''}<h2>${big.length ? big.join('・') : names[0]}</h2>${dcu ? `<small>${[dcu.name, focusMeter].filter(Boolean).join('・')}</small>` : ''}</div>
+    ${pages > 1 ? `<div class="pager"><span>${path[path.length - 1].name} 的${LEVEL[depth]}</span><button ${page ? '' : 'disabled'} onclick="go(-1)">‹</button><b>${page + 1}/${pages}</b><button ${page < pages - 1 ? '' : 'disabled'} onclick="go(1)">›</button><span>共 ${all.length}</span></div>` : ''}
+    ${m ? `<div class="detail"><span>狀態</span><b style="color:${m.off ? 'var(--red)' : 'var(--green-t)'}">${m.off ? '斷線' : '連線'}</b><span>收容 DCU</span><b>${dcu.name}</b><span>最後連線</span><b>2026/12/15 09:20</b></div>` : ''}
+    ${legend()}`
+}
+const legend = () => `<div class="legend"><span><i style="background:var(--green)"></i>≥ 97%</span><span><i style="background:var(--yellow)"></i>90–97%</span><span><i style="background:var(--red)"></i>&lt; 90%／斷線</span></div>`
+window.go = (d) => { page += d; draw() }
+function pick(c) {
+  if (path.length >= 4) { focusMeter = focusMeter === c.name ? null : c.name; draw(); return }
+  path.push(c); page = 0; focusMeter = null; rot = 0; draw()
+}
+document.getElementById('back').onclick = () => { if (focusMeter) focusMeter = null; else { path.pop(); page = 0 } rot = 0; draw() }
+addEventListener('keydown', (e) => { if (e.key === 'Escape' && !document.getElementById('back').hidden) document.getElementById('back').click() })
+addEventListener('resize', draw)
+
+// ---------- 左右拖曳整圈轉，放開帶慣性 ----------
+let down = null, moved = false
+svg.addEventListener('pointerdown', (e) => { down = { x: e.clientX, last: e.clientX }; moved = false; vel = 0; svg.classList.add('drag') })
+addEventListener('pointermove', (e) => {
+  if (!down) return
+  const dx = e.clientX - down.last; down.last = e.clientX
+  if (Math.abs(e.clientX - down.x) > 5) moved = true
+  if (!moved) return
+  vel = dx * .35; rot += vel; applySpin(); tip.style.opacity = 0
+})
+addEventListener('pointerup', () => { down = null; svg.classList.remove('drag'); setTimeout(() => { moved = false }, 0) })
+;(function loop() {
+  if (!down && Math.abs(vel) > .02) { vel *= .94; rot += vel; applySpin() }
+  requestAnimationFrame(loop)
+})()
+draw()
+</script>
+</body>
+</html>

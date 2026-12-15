@@ -45,7 +45,7 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
     switchPanel(null)
     if (was) triggers.current[was]?.focus()
   }
-  const hasDetails = !!(scopeSummary || levelPath)
+  const hasDetails = !!scopeSummary
   const tool = (id: Pop, icon: ReactNode, text: string) => (
     <button ref={(el) => { triggers.current[id] = el }} type="button" className="cone-tool" onClick={() => switchPanel(panel === id ? null : id)}
       aria-expanded={panel === id} aria-controls={panel === id ? panelId : undefined}>{icon} {text}</button>
@@ -82,11 +82,13 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
         </aside>
       )}
       {panel === 'details' && hasDetails && (
-        <div id={panelId} className="cone-details-pop" role="region" aria-label="範圍指標與層級路徑">
-          <div className="cone-camera-details">{scopeSummary}{levelPath}</div>
+        <div id={panelId} className="cone-details-pop" role="region" aria-label="範圍指標">
+          <div className="cone-camera-details">{scopeSummary}</div>
         </div>
       )}
-      {/* 麵包屑不顯示，只留返回鈕；層級改看「指標」裡的層級路徑 */}
+      {/* 層級路徑常駐在主畫面左下角（電表轉盤在它右邊，互不重疊） */}
+      {levelPath && <div className="cone-level-dock">{levelPath}</div>}
+      {/* 麵包屑不顯示，只留返回鈕；層級看左下角的層級路徑 */}
       {back && <nav className="cone-crumbs" aria-label="返回上一層">{back}</nav>}
       <span className="sr-only" aria-live="polite">{crumbs.map((c) => c.label).join(' › ')}</span>
       {pagers && <div className="cone-pagers-overlay absolute right-3">{pagers}</div>}
