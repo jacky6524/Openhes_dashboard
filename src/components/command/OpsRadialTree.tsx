@@ -45,6 +45,8 @@ function upPick(sel: Selection, path: TN[]): Partial<Selection> {
 }
 const nameOf = (t: TN) => (t.kind === 'root' ? '全台' : t.kind === 'meter' ? t.key : t.label)
 
+const REDUCED = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
 export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) {
   const path = useMemo(() => pathOf(sel), [sel])
   const F = path[path.length - 1]
@@ -163,7 +165,22 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
   const fs = n > 28 ? 14.5 : n > 18 ? 15.5 : 17
   const valueOf = (c: TN) => (c.kind === 'meter' ? c.sub : c.health === 'off' ? '斷線' : `${c.rate.toFixed(1)}%`)
   const cy = lerp(0, 40 - R * (FLAT + 0.45) - 46, t), above = t > 0.5
-  const animKey = `${center.key}|${page}|${filterKey}` // 換篩選時扇形重新長出來
+  const animKey = `${center.key}|${page}|${filterKey}` // 換層／換頁／換篩選時扇形重新長出來
+  // 長出來的動畫用時間算，不用 CSS：扇形為了前後順序會在 DOM 裡搬動，CSS 動畫一搬就會重播而閃爍
+  const born = useRef({ key: '', t: 0 })
+  const [, tick] = useState(0)
+  if (born.current.key !== animKey) born.current = { key: animKey, t: performance.now() }
+  const stagger = 450 / Math.max(1, n), GROW = 700
+  useEffect(() => {
+    let id = 0
+    const end = born.current.t + 450 + GROW + 450
+    const loop = () => { tick((x) => x + 1); if (performance.now() < end) id = requestAnimationFrame(loop) }
+    id = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(id)
+  }, [animKey])
+  const age = REDUCED ? 1e9 : performance.now() - born.current.t
+  const grow = (i: number) => { const k = clamp((age - i * stagger) / GROW, 0, 1); return 1 - Math.pow(1 - k, 3) }
+  const fadeIn = (i: number) => clamp((age - 300 - i * stagger) / 400, 0, 1)
 
   const labelSpecs: { c: TN; i: number; x: number; y: number; anchor: 'start' | 'end' | 'middle'; size: number; focus: boolean }[] = []
   const wedges = items.map(({ c, i, aa }) => {
@@ -195,7 +212,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
     const y0 = ground ? ly + fs * 1.1 : ly + lerp(cs > 0.5 ? -fs * 1.2 : cs < -0.5 ? fs * 0.9 : -fs * 0.15, -fs * 1.6, t)
     labelSpecs.push({ c, i, x: lx, y: y0, anchor, size: focus ? fs * 1.3 : fs, focus })
     return (
-      <g key={c.key} className={focus ? 'rt-wedge rt-focus' : 'rt-wedge'} style={{ animationDelay: `${i * (450 / Math.max(1, n))}ms` }}
+      <g key={c.key} className={focus ? 'rt-wedge rt-focus' : 'rt-wedge'} opacity={grow(i)} transform={grow(i) < 1 ? `scale(${0.2 + 0.8 * grow(i)})` : undefined}
         onPointerMove={(e) => !drag.current && setTip({ x: e.clientX, y: e.clientY, c })} onPointerLeave={() => setTip(null)}
         onClick={() => { if (moved.current) return; setTip(null); onPick(focus ? { meterId: null } : c.pick) }}>
         {walls}
@@ -206,19 +223,24 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
 
   // 標籤避讓：估出每個標籤的框，重疊的話保留優先度高的；被藏起來的滑過扇形一樣看得到
   const placed: [number, number, number, number][] = []
-  const labels = [...labelSpecs].sort((a, b) => +b.focus - +a.focus || a.i - b.i).flatMap((L) => {
+  const hidden = new Set<string>()
+  ;[...labelSpecs].sort((a, b) => +b.focus - +a.focus || a.i - b.i).forEach((L) => {
     const name = L.c.label, val = valueOf(L.c), vs = bad(L.c) ? L.size * 1.25 : L.size * 0.92
     const w = Math.max(name.length * L.size * 0.6, val.length * vs * (/[\u4e00-\u9fff]/.test(val) ? 1.02 : 0.6)) + 4
     const x0 = L.anchor === 'start' ? L.x : L.anchor === 'end' ? L.x - w : L.x - w / 2
     const box: [number, number, number, number] = [x0, L.y - L.size, x0 + w, L.y + L.size * 0.3 + vs * 1.3]
-    if (!L.focus && placed.some((b) => box[0] < b[2] + 2 && box[2] > b[0] - 2 && box[1] < b[3] + 1 && box[3] > b[1] - 1)) return []
-    placed.push(box)
-    return [(
-      <text key={L.c.key} x={L.x} y={L.y} fontSize={L.size} textAnchor={L.anchor} className="rt-label rt-label-in" style={{ animationDelay: `${300 + L.i * (450 / Math.max(1, n))}ms` }}>
+    if (!L.focus && placed.some((b) => box[0] < b[2] + 2 && box[2] > b[0] - 2 && box[1] < b[3] + 1 && box[3] > b[1] - 1)) hidden.add(L.c.key)
+    else placed.push(box)
+  })
+  // 全部標籤都留在畫面上，重疊的只是藏起來：轉動時不會一直重播淡入動畫而閃爍
+  const labels = labelSpecs.map((L) => {
+    const name = L.c.label, val = valueOf(L.c), vs = bad(L.c) ? L.size * 1.25 : L.size * 0.92
+    return (
+      <text key={L.c.key} x={L.x} y={L.y} fontSize={L.size} textAnchor={L.anchor} className="rt-label" visibility={hidden.has(L.c.key) ? 'hidden' : undefined} opacity={fadeIn(L.i)}>
         <tspan x={L.x} fontWeight={600} fill={L.focus ? BLUE : CC.text}>{name}</tspan>
         <tspan x={L.x} dy={L.size * (bad(L.c) ? 1.3 : 1.15)} fontSize={vs} fontWeight={bad(L.c) ? 700 : 400} fill={L.focus ? BLUE : STATUS_TEXT[L.c.health]}>{val}</tspan>
       </text>
-    )]
+    )
   })
 
   // ---- 旁欄（跟 1.0 相同）：位置大標、行政區、翻頁、行政區分布、跨台連線 ----
@@ -340,12 +362,9 @@ const CSS = `
 .rt-svg { position: absolute; inset: 0; touch-action: none; user-select: none; cursor: grab; font-family: Rubik, "Noto Sans TC", sans-serif; }
 .rt-svg:active { cursor: grabbing; }
 .rt-label { paint-order: stroke; stroke: #f7f2f3; stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
-.rt-wedge { cursor: pointer; animation: rt-grow .7s cubic-bezier(.2,.8,.2,1) both; transform-origin: 0 0; }
+.rt-wedge { cursor: pointer; }
 .rt-focus { filter: drop-shadow(0 4px 10px rgb(37 99 235 / .35)); }
-.rt-label-in { animation: rt-fade .4s ease-out both; }
-@keyframes rt-fade { from { opacity: 0; } }
 .rt-wedge:hover { filter: brightness(1.06) saturate(1.1); }
-@keyframes rt-grow { from { opacity: 0; transform: scale(.2); } }
 .rt-center { cursor: pointer; }
 .rt-filter-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 13px; color: var(--cc-sub); }
 .rt-filter-foot b { color: var(--cc-text); }
@@ -356,7 +375,6 @@ const CSS = `
 .rt-legend i { display: inline-block; width: 12px; height: 9px; margin-right: 5px; vertical-align: -1px; }
 .rt-tip { position: fixed; z-index: 50; pointer-events: none; display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border-radius: 8px; background: #1f2329; color: #fff; font-size: 14px; max-width: 280px; }
 .rt-tip b { font-size: 15px; }
-@media (prefers-reduced-motion: reduce) { .rt-wedge, .rt-label-in { animation: none; } }
 `
 
 /** 篩選：顯示全部（依連線分級）或只看問題（斷線、它台連入）。跟 1.0 共用條件 */
