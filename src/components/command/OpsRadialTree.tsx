@@ -5,13 +5,13 @@
  * 左右拖曳整圈轉，放開帶慣性。點扇形往下鑽，點中心藍點回上一層。
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
-import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, Crosshair, Orbit, X } from 'lucide-react'
+import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, Crosshair, Minus, Orbit, Plus, X } from 'lucide-react'
 import { dcuById } from '@/data/dcuFleet'
 import { officeLabel, officesOfCity, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS, STATUS_TEXT } from './ccTheme'
 import { OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
-import { childrenOf, CrossCard, DEFAULT_CONE, dialMid, MeterDial, pathOf, type ConeDial, type ConeOpt, type TN } from './OpsCone3D'
+import { childrenOf, CrossCard, dcuNode, DEFAULT_CONE, dialMid, MeterDial, pathOf, type ConeDial, type ConeOpt, type TN } from './OpsCone3D'
 import { TIER_LABEL } from './OpsTree'
 
 interface Props {
@@ -109,10 +109,16 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
     return () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up) }
   }, [])
   const svgRef = useRef<SVGSVGElement>(null)
+  // ---- 縮放：zoom 倍率＋以游標為中心的偏移（pan，圖表座標）----
+  const [zoom, setZoom] = useState({ k: 1, px: 0, py: 0 })
+  const zoomAt = useRef((f: number, cx?: number, cy?: number) => {})
   useEffect(() => {
     const el = svgRef.current; if (!el) return
     const wheel = (e: WheelEvent) => {
-      e.preventDefault(); anim.current.tiltTo = null
+      e.preventDefault()
+      // 觸控板捏合（瀏覽器送 ctrlKey）或按住 Ctrl／⌘ 滾輪＝放大縮小，以游標位置為中心
+      if (e.ctrlKey || e.metaKey) { zoomAt.current(Math.exp(-clamp(e.deltaY, -100, 100) * 0.003), e.clientX, e.clientY); return }
+      anim.current.tiltTo = null
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { anim.current.vel = -e.deltaX * 0.12; setView((v) => ({ ...v, rot: v.rot - e.deltaX * 0.25 })) }
       else setView((v) => ({ ...v, tilt: clamp(v.tilt - e.deltaY / 600, 0, 1) }))
     }
@@ -141,6 +147,9 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
       if (t && (t.closest('input, textarea, select, [contenteditable="true"]') || t.closest('[aria-expanded="true"]'))) return
       if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !meterLvRef.current) { anim.current.vel += e.key === 'ArrowLeft' ? -2.2 : 2.2; return }
       if (e.key === 'Escape') goUpRef.current()
+      if (e.key === '+' || e.key === '=') zoomAt.current(1.25)
+      if (e.key === '-' || e.key === '_') zoomAt.current(1 / 1.25)
+      if (e.key === '0') zoomAt.current(0)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -150,6 +159,17 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
   const { w: W, h: H } = size
   const side = !!sel.city
   const shift = side ? Math.min(220, W * 0.12) : 0
+  useEffect(() => { setZoom({ k: 1, px: 0, py: 0 }) }, [center.key]) // 換層時還原大小
+  // 放大縮小：f＝倍數（0＝還原）；有游標位置時，游標下的那一點保持不動
+  zoomAt.current = (f, cx, cy) => setZoom((z) => {
+    if (f === 0) return { k: 1, px: 0, py: 0 }
+    const k = clamp(z.k * f, 0.6, 4)
+    if (k === 1 || cx === undefined || cy === undefined || !svgRef.current) return k <= 1 ? { k, px: 0, py: 0 } : { ...z, k }
+    const r = svgRef.current.getBoundingClientRect()
+    const ox = (cx - r.left - W / 2) / z.k + shift + z.px, oy = (cy - r.top - H / 2) / z.k + z.py // 游標下的圖表座標
+    const px = ox - shift - (cx - r.left - W / 2) / k, py = oy - (cy - r.top - H / 2) / k
+    return k <= 1 ? { k, px: 0, py: 0 } : { k, px, py }
+  })
   const hasDial = center.kind === 'dcu' // 電表層下方有轉盤：中心點位置跟其他層一樣，只把圖縮小讓出轉盤
   const R = Math.max(80, Math.min((W - shift * 2) * 0.3, H * (hasDial ? 0.25 : 0.38))), R0 = R * 0.07
   const t = view.tilt, sy = lerp(1, FLAT, t), gy = 40 * t, HMAX = R * 0.45 * t, spin = view.rot * Math.PI / 180
@@ -183,6 +203,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
   const fadeIn = (i: number) => clamp((age - 300 - i * stagger) / 400, 0, 1)
 
   const labelSpecs: { c: TN; i: number; x: number; y: number; anchor: 'start' | 'end' | 'middle'; size: number; focus: boolean }[] = []
+  let focusTip: [number, number] | null = null, focusA = 0, focusR = 0
   const wedges = items.map(({ c, i, aa }) => {
     const focus = c.key === focusKey, col = focus ? BLUE : RADIAL_COLORS[c.health]
     // 選中的電表：藍色、寬度不變（不蓋到旁邊）、只往外拉長，一眼凸顯
@@ -203,6 +224,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
       wall('s1', [P(a1, R0), P(a1, r1), P(a1, r1, h), P(a1, R0, h)], 0.34)
       if (far) inner(); else outer()
     }
+    if (focus) { focusTip = P(aa, r1, h); focusA = aa; focusR = r1 }
     const op = focus ? 1 : lerp(meterLv ? 0.55 : 0.32, 0.6, t)
     // 每一塊都標：名稱＋數字（連線率／斷線），兩行、永遠水平。
     // 探索時：後半圈標在柱頂上方，前半圈改標在地面外圈下方，才不會被前排柱子擋住
@@ -221,24 +243,13 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
     )
   })
 
-  // 標籤避讓：估出每個標籤的框，重疊的話保留優先度高的；被藏起來的滑過扇形一樣看得到
-  const placed: [number, number, number, number][] = []
-  const hidden = new Set<string>()
-  ;[...labelSpecs].sort((a, b) => +b.focus - +a.focus || a.i - b.i).forEach((L) => {
-    const name = L.c.label, val = valueOf(L.c), vs = bad(L.c) ? L.size * 1.25 : L.size * 0.92
-    const w = Math.max(name.length * L.size * 0.6, val.length * vs * (/[\u4e00-\u9fff]/.test(val) ? 1.02 : 0.6)) + 4
-    const x0 = L.anchor === 'start' ? L.x : L.anchor === 'end' ? L.x - w : L.x - w / 2
-    const box: [number, number, number, number] = [x0, L.y - L.size, x0 + w, L.y + L.size * 0.3 + vs * 1.3]
-    if (!L.focus && placed.some((b) => box[0] < b[2] + 2 && box[2] > b[0] - 2 && box[1] < b[3] + 1 && box[3] > b[1] - 1)) hidden.add(L.c.key)
-    else placed.push(box)
-  })
-  // 全部標籤都留在畫面上，重疊的只是藏起來：轉動時不會一直重播淡入動畫而閃爍
+  // 每一塊的標籤都顯示（不做避讓）
   const labels = labelSpecs.map((L) => {
     const name = L.c.label, val = valueOf(L.c), vs = bad(L.c) ? L.size * 1.25 : L.size * 0.92
     return (
-      <text key={L.c.key} x={L.x} y={L.y} fontSize={L.size} textAnchor={L.anchor} className="rt-label" visibility={hidden.has(L.c.key) ? 'hidden' : undefined} opacity={fadeIn(L.i)}>
+      <text key={L.c.key} x={L.x} y={L.y} fontSize={L.size} textAnchor={L.anchor} className="rt-label" opacity={fadeIn(L.i)}>
         <tspan x={L.x} fontWeight={600} fill={L.focus ? BLUE : CC.text}>{name}</tspan>
-        <tspan x={L.x} dy={L.size * (bad(L.c) ? 1.3 : 1.15)} fontSize={vs} fontWeight={bad(L.c) ? 700 : 400} fill={L.focus ? BLUE : STATUS_TEXT[L.c.health]}>{val}</tspan>
+        <tspan x={L.x} dy={L.size * (bad(L.c) ? 1.3 : 1.15)} fontSize={vs} fontWeight={bad(L.c) ? 700 : 400} fill={L.focus ? BLUE : L.c.cross ? '#7c3aed' : STATUS_TEXT[L.c.health]}>{val}</tspan>
       </text>
     )
   })
@@ -250,7 +261,10 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
     const officeCode = sel.office ?? d?.officeCode
     const office = officeCode ? officeLabel(officeCode).replace(/\(.*\)/, '') : null
     const big = [office, sel.district].filter(Boolean) as string[]
-    return { trail: big.length ? [sel.city] : [], title: big.length ? big.join('・') : sel.city, detail: [sel.dcuId, sel.meterId].filter(Boolean).join('・') }
+    const dev = [sel.dcuId, sel.meterId].filter(Boolean).join('・')
+    // 選到 DCU／電表時：位置不變，大小對調——區處・行政區改小字，下面 DCU・電表改大字
+    if (dev) return { trail: [sel.city], pre: big.join('・'), title: dev }
+    return { trail: big.length ? [sel.city] : [], pre: '', title: big.length ? big.join('・') : sel.city }
   }, [sel.city, sel.office, sel.district, sel.dcuId, sel.meterId])
   const areas = useMemo(() => {
     if (center.kind !== 'office' || sel.district) return []
@@ -272,6 +286,42 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
   }
   const crumbs = path.map((p) => ({ key: p.key, label: nameOf(p), pick: p.kind === 'root' ? EMPTY : p.pick }))
 
+  // ---- 跨台電表：在旁邊半透明顯示對方 DCU 的小圖，紫色虛線連過去，點一下前往 ----
+  const peerD = F.kind === 'meter' && F.cross ? dcuById.get(F.cross.peer) : undefined
+  let ghost: JSX.Element | null = null
+  if (peerD && focusTip) {
+    const pn = dcuNode(peerD), kids = childrenOf(pn, sel), m2 = kids.length, s2 = Math.PI * 2 / Math.max(1, m2)
+    // 小圖放在選中扇形的正外側，順著扇形方向直直延伸；小圖裡同一具電表轉成朝向主圖
+    const gR = R * 0.42, dist = focusR + 150 + gR
+    const [gx, gcy] = P(focusA, dist)
+    const j = Math.max(0, kids.findIndex((k) => k.key === focusKey))
+    const base = focusA + Math.PI - j * s2
+    const Q = (a: number, r: number): [number, number] => [gx + Math.sin(a) * r, gcy - Math.cos(a) * r * sy]
+    const arc2 = (a0: number, a1: number, r: number) => Array.from({ length: 5 }, (_, q) => Q(a0 + (a1 - a0) * q / 4, r))
+    const tip = Q(base + j * s2, gR * 1.12)
+    const [fx, fy] = focusTip as [number, number]
+    const below = Math.cos(focusA) > 0 // 名稱寫在小圖靠主圖的那一側：小圖超出畫面時名稱仍看得到
+    ghost = (
+      <g className="rt-ghost" transform={`translate(0 ${gy})`} onClick={() => { if (!moved.current) onPick(pn.pick) }}>
+        <title>{`點一下前往 ${peerD.id}`}</title>
+        <line x1={fx} y1={fy} x2={tip[0]} y2={tip[1]} stroke="#7c3aed" strokeWidth={2} strokeDasharray="6 5" className="rt-ghost-link" />
+        <g opacity={0.42}>
+          {kids.map((k, q) => {
+            const hit = k.key === focusKey, a = base + q * s2, w = s2 * (hit ? 0.9 : 0.8)
+            const r1 = gR * (hit ? 1.12 : k.health === 'off' || k.health === 'alert' ? 0.98 : 0.72)
+            return <path key={k.key} d={poly([...arc2(a - w / 2, a + w / 2, R0 * 0.5), ...arc2(a - w / 2, a + w / 2, r1).reverse()])}
+              fill={hit ? BLUE : RADIAL_COLORS[k.health]} fillOpacity={hit ? 1 : 0.75} />
+          })}
+          <circle cx={gx} cy={gcy} r={R0 * 0.4} fill={CC.sub} />
+        </g>
+        <text x={gx} y={below ? gcy + gR * sy + 30 : gcy - gR * sy - 34} textAnchor="middle" fontSize={17} fontWeight={700} fill="#7c3aed" className="rt-label">{peerD.id}</text>
+        <text x={gx} y={below ? gcy + gR * sy + 48 : gcy - gR * sy - 16} textAnchor="middle" fontSize={13} fill={CC.sub} className="rt-label">
+          {F.cross!.dir === 'in' ? '此電表白名單所屬' : '此電表實際連到'}・{peerD.district}・{pn.sub}
+        </text>
+      </g>
+    )
+  }
+
   return (
     <OpsWorkspace {...workspace} label="立體樹 2.0" onPick={onPick} crumbs={crumbs}
       back={up && <span className="dr-back-wrap"><button type="button" className="dr-back" onClick={goUp} title="回上一層（Esc）" aria-keyshortcuts="Escape">
@@ -279,21 +329,28 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
       help={<div className="space-y-2">
         <p>扇形長度＝電表數、顏色＝連線率分級（綠 ≥ 97%、黃 90–97%、紅 &lt; 90% 或斷線）。</p>
         <p>左右拖曳（或觸控板左右滑、方向鍵 ←→）：整圈旋轉，放開後慢慢停下。</p><p>上下拖曳或滾輪：在俯視與探索之間連續傾斜，越立起來，斷線越多的扇形越高。</p>
+        <p>放大縮小：觸控板雙指捏合、按住 Ctrl／⌘ 滾輪（以游標為中心），或右下 −／＋、鍵盤 +／−；按百分比或 0 還原。</p>
         <p>點扇形往下一層；點中心藍點、左上「回」或 Esc 回上一層。</p></div>}
       camera={<SlidingMenu label="立體樹 2.0 視角" className="cone-view-switch">
         <button type="button" data-menu-item="" aria-pressed={above} onClick={() => { anim.current.tiltTo = 1 }}><Orbit size={14} />探索</button>
         <button type="button" data-menu-item="" aria-pressed={!above} onClick={() => { anim.current.tiltTo = 0 }}><CircleDot size={14} />俯視</button>
       </SlidingMenu>}
-      resetCamera={<button type="button" className="cone-tool" title="轉回正面" aria-label="轉回正面"
-        onClick={() => { anim.current.vel = 0; setView((v) => ({ ...v, rot: 0 })) }}><Crosshair size={15} /></button>}>
+      resetCamera={<>
+        <button type="button" className="cone-tool" title="縮小（-）" aria-label="縮小" disabled={zoom.k <= 0.6} onClick={() => zoomAt.current(1 / 1.25)}><Minus size={15} /></button>
+        <button type="button" className="cone-tool cc-num" title="還原大小（0）" aria-label="還原大小" onClick={() => zoomAt.current(0)} style={{ minWidth: 44, fontSize: 12 }}>{Math.round(zoom.k * 100)}%</button>
+        <button type="button" className="cone-tool" title="放大（+）" aria-label="放大" disabled={zoom.k >= 4} onClick={() => zoomAt.current(1.25)}><Plus size={15} /></button>
+        <button type="button" className="cone-tool" title="轉回正面、還原大小" aria-label="轉回正面"
+          onClick={() => { anim.current.vel = 0; setView((v) => ({ ...v, rot: 0 })); zoomAt.current(0) }}><Crosshair size={15} /></button>
+      </>}>
       <style>{CSS}</style>
       <div ref={boxRef} className="absolute inset-0">
-        <svg ref={svgRef} className="rt-svg" width={W} height={H} viewBox={`${-W / 2 + shift} ${-H / 2} ${W} ${H}`}
+        <svg ref={svgRef} className="rt-svg" width={W} height={H} viewBox={`${shift + zoom.px - W / 2 / zoom.k} ${zoom.py - H / 2 / zoom.k} ${W / zoom.k} ${H / zoom.k}`}
           onPointerDown={onDown} role="img" aria-label={`${nameOf(center)} 的${LEVEL[rows[0]?.kind ?? 'city']}放射拼布圖`}>
           <g transform={`translate(0 ${gy})`}>
             {[0.4, 0.7, 1].map((k) => { const r = R0 + (R - R0) * k; return <ellipse key={k} rx={r} ry={r * sy} fill="none" stroke="#e3d8db" strokeDasharray="2 5" /> })}
             {Array.from({ length: 72 }, (_, i) => { const a = i / 72 * Math.PI * 2 + spin, [x1, y1] = P(a, R + 16), [x2, y2] = P(a, R + 16 + (i % 6 ? 4 : 9)); return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} stroke="#cbbfc2" /> })}
           </g>
+          {ghost}
           <g key={animKey} transform={`translate(0 ${gy})`}>{wedges}<g>{labels}</g></g>
           {t > 0.05 && <line x1={0} y1={gy} x2={0} y2={cy} stroke={BLUE} strokeOpacity={0.5 * t} strokeDasharray="3 3" />}
           <g className={up ? 'rt-center' : undefined} onClick={() => { if (!moved.current) goUp() }}>
@@ -311,8 +368,10 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
           {where && (
             <div className="cone-where" aria-live="polite">
               {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
-              <h2 className="cone-where-title">{where.title}</h2>
-              {where.detail && <div className="cone-where-trail cc-num">{where.detail}</div>}
+              {where.pre && <div className="cone-where-trail">{where.pre}</div>}
+              <h2 className={`cone-where-title${sel.dcuId ? ' cc-num' : ''}`}>
+                {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && '・'}{t}</span>)}
+              </h2>
             </div>
           )}
           {sel.district && (
@@ -366,6 +425,11 @@ const CSS = `
 .rt-focus { filter: drop-shadow(0 4px 10px rgb(37 99 235 / .35)); }
 .rt-wedge:hover { filter: brightness(1.06) saturate(1.1); }
 .rt-center { cursor: pointer; }
+.rt-ghost { cursor: pointer; transition: opacity .2s; }
+.rt-ghost:hover > g { opacity: .7; }
+.rt-ghost-link { animation: rt-dash 1.2s linear infinite; }
+@keyframes rt-dash { to { stroke-dashoffset: -22; } }
+@media (prefers-reduced-motion: reduce) { .rt-ghost-link { animation: none; } }
 .rt-filter-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 13px; color: var(--cc-sub); }
 .rt-filter-foot b { color: var(--cc-text); }
 .rt-filter-foot button { color: var(--cc-accent); }

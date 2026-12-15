@@ -182,7 +182,8 @@ export function dcuNode(d: Dcu): TN {
 function meterNode(m: Meter, dcu: TN, inbound: boolean): TN {
   const h = meterHealth(m)
   const cross: TN['cross'] = inbound ? { dir: 'in', peer: m.expectedDcuId } : m.dcuId !== m.expectedDcuId && !m.disabled ? { dir: 'out', peer: m.dcuId } : undefined
-  const sub = cross ? (cross.dir === 'in' ? '它台連入' : '連入它台') : h === 'normal' ? '連線' : h === 'off' ? '斷線' : h === 'none' ? '停用' : '歸屬錯誤'
+  // 跨台電表直接寫出對方 DCU：連到哪一台、從哪一台來
+  const sub = cross ? (cross.dir === 'in' ? `來自 ${cross.peer}` : `連到 ${cross.peer}`) : h === 'normal' ? '連線' : h === 'off' ? '斷線' : h === 'none' ? '停用' : '歸屬錯誤'
   const rel = cross?.dir === 'in' ? `它台連入：白名單屬 ${m.expectedDcuId}，實際連到本台 ${dcu.key}`
     : cross?.dir === 'out' ? `連入它台：白名單屬本台 ${dcu.key}，實際連到 ${m.dcuId}` : `收容 DCU ${m.dcuId}`
   return { key: m.id, kind: 'meter', label: m.id.slice(-6), sub, health: h, rate: m.online ? 100 : 0, meters: 1, cross,
@@ -191,12 +192,12 @@ function meterNode(m: Meter, dcu: TN, inbound: boolean): TN {
 }
 
 /** 某台 DCU 的跨台連線彙整（依對方 DCU 分組） */
-export interface CrossPeer { peer: string; out: number; in: number }
+export interface CrossPeer { peer: string; out: number; in: number; meters: { id: string; dir: 'out' | 'in' }[] }
 export function crossOf(dcuId: string): CrossPeer[] {
   const m = new Map<string, CrossPeer>()
-  const get = (id: string) => { let x = m.get(id); if (!x) m.set(id, (x = { peer: id, out: 0, in: 0 })); return x }
-  for (const x of metersExpectedOf(dcuId)) if (!x.disabled) get(x.dcuId).out++
-  for (const x of metersOfDcu(dcuId)) if (x.expectedDcuId !== dcuId && !x.disabled) get(x.expectedDcuId).in++
+  const get = (id: string) => { let x = m.get(id); if (!x) m.set(id, (x = { peer: id, out: 0, in: 0, meters: [] })); return x }
+  for (const x of metersExpectedOf(dcuId)) if (!x.disabled) { const p = get(x.dcuId); p.out++; p.meters.push({ id: x.id, dir: 'out' }) }
+  for (const x of metersOfDcu(dcuId)) if (x.expectedDcuId !== dcuId && !x.disabled) { const p = get(x.expectedDcuId); p.in++; p.meters.push({ id: x.id, dir: 'in' }) }
   return [...m.values()].sort((a, b) => b.out + b.in - (a.out + a.in))
 }
 
@@ -683,7 +684,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
       el.appendChild(name)
       for (const text of sub) {
         const detail = document.createElement('i')
-        detail.style.color = p.issues ? (text.startsWith('它台連入') ? CROSS : p.peer ? '#5b6068' : STATUS_TEXT.off) : STATUS_TEXT[n.health]
+        detail.style.color = p.issues ? (text.startsWith('它台連入') ? CROSS : p.peer ? '#5b6068' : STATUS_TEXT.off) : n.cross ? CROSS : STATUS_TEXT[n.health]
         detail.textContent = text
         if (detail.style.color === 'rgb(222, 26, 26)' || text.includes('斷線')) detail.className = 'oc-bad'
         el.appendChild(detail)
@@ -873,7 +874,10 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
     // 大字＝區處・行政區（在哪個 part）；上面小字＝縣市；下面小字＝DCU・電表
     const office = officeCode ? officeLabel(officeCode).replace(/\(.*\)/, '') : null
     const big = [office, sel.district].filter(Boolean) as string[]
-    return { trail: big.length ? [sel.city] : [], title: big.length ? big.join('・') : sel.city, detail: [sel.dcuId, sel.meterId].filter(Boolean).join('・') }
+    const dev = [sel.dcuId, sel.meterId].filter(Boolean).join('・')
+    // 選到 DCU／電表時：位置不變，大小對調——區處・行政區改小字，下面 DCU・電表改大字
+    if (dev) return { trail: [sel.city], pre: big.join('・'), title: dev }
+    return { trail: big.length ? [sel.city] : [], pre: '', title: big.length ? big.join('・') : sel.city }
   }, [sel.city, sel.office, sel.district, sel.dcuId, sel.meterId])
 
   const [ghostSide, setGhostSide] = useState<GhostSide>(null)
@@ -988,8 +992,10 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
           {where && (
             <div className="cone-where" aria-live="polite">
               {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
-              <h2 className="cone-where-title">{where.title}</h2>
-              {where.detail && <div className="cone-where-trail cc-num">{where.detail}</div>}
+              {where.pre && <div className="cone-where-trail">{where.pre}</div>}
+              <h2 className={`cone-where-title${sel.dcuId ? ' cc-num' : ''}`}>
+                {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && '・'}{t}</span>)}
+              </h2>
             </div>
           )}
           {sel.district && (
@@ -1041,19 +1047,33 @@ export function CrossCard({ dcuId, onPick, className = 'cone-plain absolute left
         </span>
       </div>
       {peers.length === 0 ? <div className="px-3 py-3 text-center" style={{ color: CC.sub }}>無歸屬錯誤電表</div> : (
-        <div className="cc-scroll max-h-[168px] overflow-y-auto py-1">
+        <div className="cc-scroll max-h-[260px] overflow-y-auto py-1">
           <div className="grid grid-cols-[1fr_76px_76px] px-3 h-6 items-center text-[13px]" style={{ color: CC.sub }}>
             <span>對方 DCU</span><span className="text-right">連入它台</span><span className="text-right">它台連入</span>
           </div>
           {peers.map((p) => {
-            const d = dcuById.get(p.peer)
+            const d = dcuById.get(p.peer), self = dcuById.get(dcuId)
             return (
-              <button key={p.peer} disabled={!d} onClick={() => d && onPick(dcuNode(d).pick)} title={d ? `前往 ${p.peer}（${d.city}${d.district}）` : '不在目前篩選範圍'}
-                className="w-full grid grid-cols-[1fr_76px_76px] items-center px-3 h-7 text-left hover:bg-violet-50 disabled:opacity-50">
-                <span className="truncate whitespace-nowrap">{p.peer}<span className="ml-1.5 text-[13px]" style={{ color: CC.sub }}>{d ? d.district : '範圍外'}</span></span>
-                <span className="cc-num text-right">{p.out || '–'}</span>
-                <span className="cc-num text-right">{p.in || '–'}</span>
-              </button>
+              <div key={p.peer}>
+                <button disabled={!d} onClick={() => d && onPick(dcuNode(d).pick)} title={d ? `前往 ${p.peer}（${d.city}${d.district}）` : '不在目前篩選範圍'}
+                  className="w-full grid grid-cols-[1fr_76px_76px] items-center px-3 h-7 text-left hover:bg-violet-50 disabled:opacity-50">
+                  <span className="truncate whitespace-nowrap font-semibold">{p.peer}<span className="ml-1.5 text-[13px] font-normal" style={{ color: CC.sub }}>{d ? d.district : '範圍外'}</span></span>
+                  <span className="cc-num text-right">{p.out || '–'}</span>
+                  <span className="cc-num text-right">{p.in || '–'}</span>
+                </button>
+                {/* 每一具跨台電表：從哪台連到哪台，點一下選取該電表 */}
+                {p.meters.map((m) => (
+                  <button key={m.id} disabled={!self} onClick={() => self && onPick({ ...dcuNode(self).pick, meterId: m.id })}
+                    title={m.dir === 'out' ? `白名單屬本台 ${dcuId}，實際連到 ${p.peer}` : `白名單屬 ${p.peer}，實際連到本台 ${dcuId}`}
+                    className="w-full flex items-center gap-2 pl-6 pr-3 h-6 text-left text-[13px] hover:bg-violet-50">
+                    <b style={{ color: CROSS }}>{m.dir === 'out' ? '↗' : '↙'}</b>
+                    <span className="cc-num">{m.id}</span>
+                    <span className="ml-auto whitespace-nowrap" style={{ color: CC.sub }}>
+                      {m.dir === 'out' ? <>本台 → <b style={{ color: CROSS }}>{p.peer}</b></> : <><b style={{ color: CROSS }}>{p.peer}</b> → 本台</>}
+                    </span>
+                  </button>
+                ))}
+              </div>
             )
           })}
         </div>
@@ -1368,7 +1388,6 @@ function createEngine(host: HTMLDivElement): Engine {
   const resolution = new THREE.Vector2(1, 1)
   // 外部指定的高亮（台灣小地圖滑過）：實心琥珀光圈＋往外擴散的水平環
   const hl = new THREE.Group(); hl.visible = false; scene.add(hl)
-  const tmpLab = new THREE.Vector3(), labelSize = new WeakMap<HTMLElement, number[]>()
   const hlDisc = new THREE.Sprite(new THREE.SpriteMaterial({ map: discTex('#fde68a', '#f59e0b', ''), transparent: true, opacity: 0.55, depthWrite: false, fog: false }))
   hlDisc.renderOrder = -1; hl.add(hlDisc)
   const hlMat = new THREE.LineBasicMaterial({ color: '#f59e0b', transparent: true, depthWrite: false, fog: false })
@@ -1599,29 +1618,12 @@ function createEngine(host: HTMLDivElement): Engine {
     controls.update()
     checkGhostSide(now)
     renderer.render(scene, camera)
-    const lab: { el: HTMLElement; x: number; y: number; depth: number; rank: number; dim: number }[] = []
-    const { width: vw, height: vh } = labels.getSize()
     content?.labels.forEach(({ object, radius, context, origin }) => {
       const depth = placeLabel(object, object.position, radius, origin)
       const f = THREE.MathUtils.clamp((depth - fog.near) / (fog.far - fog.near), 0, 1)
-      const dim = (1 - f * 0.72) * (view === 'top' && context ? 0.22 : 1)
-      object.element.style.opacity = dim.toFixed(2)
-      const v = object.getWorldPosition(tmpLab).project(camera)
-      const el = object.element
-      lab.push({ el, x: (v.x + 1) / 2 * vw, y: (1 - v.y) / 2 * vh, depth, dim, rank: el.classList.contains('oc-focus') ? 2 : el.classList.contains('oc-path') ? 1 : 0 })
+      object.element.style.opacity = ((1 - f * 0.72) * (view === 'top' && context ? 0.22 : 1)).toFixed(2)
     })
     labels.render(scene, camera)
-    // 標籤避讓：重疊時只留優先的（選中＞路徑＞清楚的＞靠近鏡頭的），其他藏起來；滑過節點一樣看得到
-    const placed: number[][] = []
-    lab.sort((a, b) => b.rank - a.rank || b.dim - a.dim || a.depth - b.depth)
-    for (const L of lab) {
-      let sz = labelSize.get(L.el)
-      if (!sz) { const w = L.el.offsetWidth; if (!w) continue; sz = [w, L.el.offsetHeight, parseFloat(getComputedStyle(L.el).marginTop) || 0]; labelSize.set(L.el, sz) }
-      const box = [L.x - sz[0] / 2, L.y + sz[2], L.x + sz[0] / 2, L.y + sz[2] + sz[1]]
-      const hit = L.rank < 2 && placed.some((b) => box[0] < b[2] + 2 && box[2] > b[0] - 2 && box[1] < b[3] && box[3] > b[1])
-      L.el.style.visibility = hit ? 'hidden' : ''
-      if (!hit) placed.push(box)
-    }
   }
   loop()
 
