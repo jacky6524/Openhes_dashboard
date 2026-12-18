@@ -867,18 +867,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
     return () => { alive = false }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
   // 行政區標籤、電表翻頁、跨台連線放在沒有淡化節點的那一側
-  const where = useMemo(() => {
-    if (!sel.city) return null
-    const dcu = sel.dcuId ? dcuById.get(sel.dcuId) : undefined
-    const officeCode = sel.office ?? dcu?.officeCode
-    // 大字＝區處・行政區（在哪個 part）；上面小字＝縣市；下面小字＝DCU・電表
-    const office = officeCode ? officeLabel(officeCode).replace(/\(.*\)/, '') : null
-    const big = [office, sel.district].filter(Boolean) as string[]
-    const dev = [sel.dcuId, sel.meterId].filter(Boolean).join('・')
-    // 選到 DCU／電表時：位置不變，大小對調——區處・行政區改小字，下面 DCU・電表改大字
-    if (dev) return { trail: [sel.city], pre: big.join('・'), title: dev }
-    return { trail: big.length ? [sel.city] : [], pre: '', title: big.length ? big.join('・') : sel.city }
-  }, [sel.city, sel.office, sel.district, sel.dcuId, sel.meterId])
+  const where = useMemo(() => whereOf(sel), [sel.city, sel.office, sel.district, sel.dcuId, sel.meterId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [ghostSide, setGhostSide] = useState<GhostSide>(null)
   const infoSide = ghostSide === 'left' ? 'right' : 'left'
@@ -1006,6 +995,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
           )}
           {pagers}
           {pathDcu && !opt.issueOnly && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full text-[14px]" />}
+          {workspace.scopeSummary && <div className="cone-side-summary cone-plain">{workspace.scopeSummary}</div>}
         </div>
       )}
 
@@ -1035,6 +1025,20 @@ function collapse(kind: Kind): Partial<Selection> {
 }
 
 /** 選到 DCU 時：列出與它有跨台連線（歸屬錯誤）的 DCU，點了跳過去 */
+/** 旁欄大標：縣市、區處・行政區、DCU・電表（立體樹 1.0 與立體鑽取共用） */
+export function whereOf(sel: Selection) {
+  if (!sel.city) return null
+  const dcu = sel.dcuId ? dcuById.get(sel.dcuId) : undefined
+  const officeCode = sel.office ?? dcu?.officeCode
+  // 大字＝區處・行政區（在哪個 part）；上面小字＝縣市；下面小字＝DCU・電表
+  const office = officeCode ? officeLabel(officeCode).replace(/\(.*\)/, '') : null
+  const big = [office, sel.district].filter(Boolean) as string[]
+  const dev = [sel.dcuId, sel.meterId].filter(Boolean).join('・')
+  // 選到 DCU／電表時：位置不變，大小對調——區處・行政區改小字，下面 DCU・電表改大字
+  if (dev) return { trail: [sel.city], pre: big.join('・'), title: dev }
+  return { trail: big.length ? [sel.city] : [], pre: '', title: big.length ? big.join('・') : sel.city }
+}
+
 export function CrossCard({ dcuId, onPick, className = 'cone-plain absolute left-3 bottom-3 w-[360px] text-[12px]' }: { dcuId: string; onPick: (p: Partial<Selection>) => void; className?: string }) {
   const peers = useMemo(() => crossOf(dcuId), [dcuId])
   const out = peers.reduce((a, p) => a + p.out, 0), inn = peers.reduce((a, p) => a + p.in, 0)
@@ -1373,7 +1377,7 @@ function createEngine(host: HTMLDivElement): Engine {
   host.appendChild(renderer.domElement)
   const labels = new CSS2DRenderer()
   // zIndex 0：自成堆疊層，標籤的 z-index 不會蓋過說明卡等浮層
-  Object.assign(labels.domElement.style, { position: 'absolute', inset: '0', pointerEvents: 'none', zIndex: '0' })
+  Object.assign(labels.domElement.style, { position: 'absolute', inset: '0', pointerEvents: 'none', zIndex: '0', overflow: 'visible' })
   host.appendChild(labels.domElement)
 
   const scene = new THREE.Scene()

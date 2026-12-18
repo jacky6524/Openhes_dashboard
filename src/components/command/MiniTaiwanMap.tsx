@@ -91,7 +91,7 @@ export function MiniTaiwanMap({ selected, hovered, onHover, onPick, light, palet
           ))}
         </svg>
       </div>
-      <div className="mt-2 rounded-md px-2.5 py-2 text-[12px] min-h-[64px]" style={{ background: CC.fill, border: `1px solid ${CC.line}` }}>
+      <div className="mini-map-card mt-2 rounded-md px-2.5 py-2 text-[12px] min-h-[64px]" style={{ background: CC.fill, border: `1px solid ${CC.line}` }}>
         {info ? (
           <>
             <div className="flex items-center gap-2 font-bold">

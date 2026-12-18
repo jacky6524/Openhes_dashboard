@@ -1,7 +1,7 @@
 /**
  * 操作版的直式範圍指標與可展開的地圖、排行和告警。
  */
-import { useMemo, useState, type CSSProperties } from 'react'
+import { useMemo, useRef, useState, type CSSProperties } from 'react'
 import { AlertTriangle, Unplug } from 'lucide-react'
 import { dcuById, meterById } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
@@ -80,6 +80,7 @@ export function OpsPanel(props: Props) {
 function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, onMapHover, onMapPick, title }: Props & { title: string }) {
   const off = alarms.filter((a) => a.kind === 'dcuOffline'), mis = alarms.filter((a) => a.kind === 'misassigned')
   const [tab, setTab] = useState(0)
+  const [hot, setHot] = useState<string | null>(null)
   const tabs: { label: string; badge?: number }[] = [
     { label: rank.kind === 'meter' ? '收容電表' : rank.kind === 'city' ? '縣市排行' : rank.title.split('・').pop()! + '排行' },
     { label: 'DCU 斷線', badge: off.length },
@@ -95,6 +96,9 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
       {sel.meterId ? <MeterDetail id={sel.meterId} />
         : sel.city ? <Trend seed={title} rate={sel.dcuId ? kpi.meterRate : kpi.dcuRate} caption={sel.dcuId ? '電表連線率' : 'DCU 連線率'} /> : null}
 
+      {/* 排行圖：套用立體樹 2.0 的扇形樣式，資料就是下方的排行 */}
+      <RankRose rank={rank} title={title} hot={hot} onHot={setHot} onRank={onRank} />
+
       {/* 頁籤表格 */}
       <SlidingMenu label="戰情摘要" className="mt-3 shrink-0 text-[12.5px]">
         {tabs.map((x, i) => (
@@ -106,7 +110,7 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
         ))}
       </SlidingMenu>
       <div className="flex-1 min-h-0 overflow-y-auto cc-scroll -mr-3 pr-3 pb-3">
-        {tab === 0 ? <RankTable rank={rank} sel={sel} onRank={onRank} palette={RADIAL_COLORS} /> : <AlarmTable rows={tab === 1 ? off : mis} onPick={onAlarm} />}
+        {tab === 0 ? <RankTable rank={rank} sel={sel} onRank={onRank} palette={RADIAL_COLORS} hot={hot} onHot={setHot} /> : <AlarmTable rows={tab === 1 ? off : mis} onPick={onAlarm} />}
       </div>
     </>
   )
@@ -116,16 +120,16 @@ function Donut({ total, on }: { total: number; on: number }) {
   const r = 40, c = 2 * Math.PI * r, k = total ? on / total : 0
   const size = 70
   return (
-    <div className="relative shrink-0" style={{ width: size, height: size }}>
-      <svg aria-hidden="true" width={size} height={size} viewBox="0 0 104 104">
+    <div className="cone-donut relative shrink-0" style={{ width: size, height: size }}>
+      <svg aria-hidden="true" width="100%" height="100%" viewBox="0 0 104 104">
         <circle cx={52} cy={52} r={r} fill="none" stroke={CC.track} strokeWidth={8} />
         <circle cx={52} cy={52} r={r} fill="none" stroke={RED} strokeWidth={8} strokeDasharray={`${c} ${c}`} transform="rotate(-90 52 52)" />
         <circle cx={52} cy={52} r={r} fill="none" stroke={BLUE} strokeWidth={8} strokeDasharray={`${c * k} ${c}`} transform="rotate(-90 52 52)" style={{ transition: 'stroke-dasharray .6s' }} />
       </svg>
       <div className="absolute inset-0 grid place-items-center text-center leading-tight">
         <div>
-          <div className="text-[9px]" style={{ color: CC.sub }}>電表數</div>
-          <div className="cc-num text-[11.5px] font-bold">{total.toLocaleString()}</div>
+          <div className="cone-donut-cap text-[9px]" style={{ color: CC.sub }}>電表數</div>
+          <div className="cone-donut-num cc-num text-[11.5px] font-bold">{total.toLocaleString()}</div>
         </div>
       </div>
     </div>
@@ -135,8 +139,8 @@ function Donut({ total, on }: { total: number; on: number }) {
 function Stat({ color, label, value, unit, warn }: { color: string; label: string; value: string; unit?: string; warn?: boolean }) {
   return (
     <div className="cone-summary-meter-row leading-tight">
-      <div className="flex items-center gap-1 text-[11px] whitespace-nowrap" style={{ color: CC.sub }}><i className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />{label}</div>
-      <div className="cc-num text-xs font-semibold whitespace-nowrap" style={{ color: warn ? RED : CC.text }}>{value}<span className="text-[11px] font-normal ml-0.5" style={{ color: CC.sub }}>{unit}</span></div>
+      <div className="cone-stat-label flex items-center gap-1 text-[11px] whitespace-nowrap" style={{ color: CC.sub }}><i className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />{label}</div>
+      <div className="cone-stat-value cc-num text-xs font-semibold whitespace-nowrap" style={{ color: warn ? RED : CC.text }}>{value}<span className="text-[11px] font-normal ml-0.5" style={{ color: CC.sub }}>{unit}</span></div>
     </div>
   )
 }
@@ -190,7 +194,7 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
   )
 }
 
-function RankTable({ rank, sel, onRank, palette }: { rank: Props['rank']; sel: Selection; onRank: (r: RankRow) => void; palette: Record<Health, string> }) {
+function RankTable({ rank, sel, onRank, palette, hot, onHot }: { rank: Props['rank']; sel: Selection; onRank: (r: RankRow) => void; palette: Record<Health, string>; hot: string | null; onHot: (k: string | null) => void }) {
   const max = Math.max(1, ...rank.rows.map((r) => r.count))
   const meter = rank.kind === 'meter'
   const th = 'h-8 text-[11.5px] font-normal'
@@ -207,10 +211,10 @@ function RankTable({ rank, sel, onRank, palette }: { rank: Props['rank']; sel: S
       <tbody>
         {rank.rows.length === 0 && <tr><td colSpan={3} className="py-4 text-center" style={{ color: CC.sub }}>無資料</td></tr>}
         {rank.rows.slice(0, 300).map((r, i) => {
-          const on = r.key === sel.meterId || r.key === sel.dcuId
+          const on = r.key === sel.meterId || r.key === sel.dcuId || r.key === hot
           const col = r.health === 'none' ? CC.sub : palette[r.health]
           return (
-            <tr key={r.key} onClick={() => onRank(r)} className="h-8 cursor-pointer hover:bg-slate-50 ed-row" style={{ animationDelay: `${Math.min(i, 20) * 30}ms`, ...(on ? { background: CC.fillOn } : null) }}>
+            <tr key={r.key} onClick={() => onRank(r)} onMouseEnter={() => onHot(r.key)} onMouseLeave={() => onHot(null)} className="h-8 cursor-pointer hover:bg-slate-50 ed-row" style={{ animationDelay: `${Math.min(i, 20) * 30}ms`, ...(on ? { background: CC.fillOn } : null) }}>
               <td className="truncate whitespace-nowrap pr-2">
                 <i className="inline-block w-1.5 h-1.5 rounded-full mr-1.5 align-middle" style={{ background: col }} />{r.name}
               </td>
@@ -284,5 +288,121 @@ function MeterDetail({ id }: { id: string }) {
         ))}
       </div>
     </div>
+  )
+}
+
+/**
+ * 排行圖：立體樹 2.0 的扇形樣式縮成小視窗，而且是立體的。
+ * 一瓣＝排行的一列；扇形長度＝數量（DCU 數或電表數）；顏色＝連線率分級；
+ * 立起來的高度＝斷線比例（越高斷線越多）。拖曳左右旋轉、上下改傾斜，雙擊切換俯視／立體。
+ * 滑過與下方表格互相加亮，點一下＝點排行列。
+ */
+const ROSE_MAX = 36
+function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; title: string; hot: string | null; onHot: (k: string | null) => void; onRank: (r: RankRow) => void }) {
+  const [rot, setRot] = useState(0)
+  const [tilt, setTilt] = useState(0.95) // 0＝俯視、1＝最斜
+  const drag = useRef<{ x: number; y: number; rot: number; tilt: number; moved: boolean } | null>(null)
+  // 列太多時只畫最差的 36 列（排行本來就依最差排序），其餘看下方表格
+  const rows = rank.rows.slice(0, ROSE_MAX)
+  if (rows.length < 2) return null
+  const W = 360, H = 340, cx = W / 2, cy = H / 2 + 10, R0 = 12, R = 86, HMAX = 40
+  const phi = tilt * 1.05 // 傾斜角（弧度）
+  const sy = Math.cos(phi), sz = Math.sin(phi)
+  const n = rows.length, step = (Math.PI * 2) / n, gap = Math.min(0.05, step * 0.1)
+  const max = Math.max(1, ...rows.map((r) => r.count))
+  const worstOff = Math.max(1, ...rows.map((r) => 100 - r.rate))
+  const radius = (r: RankRow) => R0 + (R - R0) * Math.sqrt(r.count / max)
+  const height = (r: RankRow) => 4 + (HMAX - 4) * (100 - r.rate) / worstOff
+  const ang = (i: number) => -Math.PI / 2 + i * step + rot
+  const Q = (a: number, r: number, z: number): [number, number] => [cx + Math.cos(a) * r, cy + Math.sin(a) * r * sy - z * sz]
+  const pts = (list: [number, number][]) => list.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+  const unit = rank.kind === 'dcu' ? '電表數' : rank.kind === 'meter' ? '電表' : 'DCU 數'
+  const short = (s: string) => s.replace(/區處\(\d+\)$/, '').replace(/\(\d+\)$/, '')
+  // 標籤一律全部顯示（不避讓、不隱藏）；扇形多時改成單行小字沿外圈排，電表編號只取末四碼
+  const dense = n > 10
+  const nameOf = (r: RankRow) => rank.kind === 'meter' && dense ? '…' + r.name.slice(-4) : short(r.name)
+  const valueOf = (r: RankRow) => rank.kind === 'meter' ? meterLabel(r.health) : `${r.rate.toFixed(1)}%`
+  // 由後往前畫（畫面上方＝後面），前面的扇形蓋住後面的
+  const order = rows.map((r, i) => ({ r, i, depth: Math.sin(ang(i)) })).sort((a, b) => a.depth - b.depth)
+  const shade = (hex: string, k: number) => {
+    const v = parseInt(hex.slice(1), 16), f = (c: number) => Math.round(c * k)
+    return `rgb(${f(v >> 16 & 255)},${f(v >> 8 & 255)},${f(v & 255)})`
+  }
+  const onDown = (e: React.PointerEvent) => { drag.current = { x: e.clientX, y: e.clientY, rot, tilt, moved: false }; (e.currentTarget as Element).setPointerCapture(e.pointerId) }
+  const onMove = (e: React.PointerEvent) => {
+    const d = drag.current; if (!d) return
+    const dx = e.clientX - d.x, dy = e.clientY - d.y
+    if (!d.moved && Math.hypot(dx, dy) < 4) return
+    d.moved = true
+    setRot(d.rot + dx * 0.012); setTilt(Math.min(1, Math.max(0, d.tilt + dy * 0.006)))
+  }
+  const onUp = () => { setTimeout(() => { drag.current = null }, 0) }
+  const on = (r: RankRow) => r.key === hot
+  const pickRow = (r: RankRow) => { if (!drag.current?.moved) onRank(r) }
+
+  return (
+    <section className="mt-3 shrink-0" aria-label="排行圖">
+      <div className="flex items-baseline justify-between">
+        <div className="text-[12.5px] font-semibold">排行圖</div>
+        <div className="text-[11px]" style={{ color: CC.sub }}>
+          長度＝{unit}・高度＝斷線・顏色＝連線率{rank.rows.length > ROSE_MAX ? `・最差 ${ROSE_MAX}／共 ${rank.rows.length}` : ''}
+        </div>
+      </div>
+      <svg viewBox={`0 0 ${W} ${H}`} className="block w-full select-none touch-none" role="group" aria-label={`${title} 的下層排行圖（立體）`}
+        style={{ cursor: drag.current?.moved ? 'grabbing' : 'grab' }}
+        onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+        onDoubleClick={() => setTilt(tilt > 0.3 ? 0 : 0.95)}>
+        <ellipse cx={cx} cy={cy} rx={R} ry={R * sy} fill="none" stroke={CC.line} strokeDasharray="2 4" />
+        <ellipse cx={cx} cy={cy} rx={(R0 + R) / 2} ry={(R0 + R) / 2 * sy} fill="none" stroke={CC.line} strokeDasharray="2 4" />
+        {order.map(({ r, i }) => {
+          const col = RADIAL_COLORS[r.health], on = r.key === hot, dim = hot && !on
+          const rr = radius(r) * (on ? 1.06 : 1), h = height(r) * (on ? 1.1 : 1)
+          const a0 = ang(i) - step / 2 + gap / 2, a1 = ang(i) + step / 2 - gap / 2, K = Math.max(3, Math.ceil((a1 - a0) / 0.12))
+          const arc = (z: number) => Array.from({ length: K + 1 }, (_, k) => Q(a0 + (a1 - a0) * k / K, rr, z))
+          const top = [Q(0, 0, h), ...arc(h)], wall = [...arc(0), ...arc(h).reverse()]
+          const side0 = [Q(0, 0, 0), Q(a0, rr, 0), Q(a0, rr, h), Q(0, 0, h)], side1 = [Q(0, 0, 0), Q(a1, rr, 0), Q(a1, rr, h), Q(0, 0, h)]
+          const op = dim ? 0.3 : on ? 0.95 : 0.78
+          return (
+            <g key={r.key} opacity={op} className="cursor-pointer outline-none" style={{ transition: 'opacity .15s' }}
+              role="button" tabIndex={0} aria-label={`${r.name}，連線率 ${r.rate.toFixed(1)}%，${unit} ${r.count}`}
+              onMouseEnter={() => onHot(r.key)} onMouseLeave={() => onHot(null)} onFocus={() => onHot(r.key)} onBlur={() => onHot(null)}
+              onClick={() => pickRow(r)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onRank(r) } }}>
+              {sz > 0.05 && <>
+                <polygon points={pts(side0)} fill={shade(col, 0.72)} />
+                <polygon points={pts(side1)} fill={shade(col, 0.72)} />
+                <polygon points={pts(wall)} fill={shade(col, 0.82)} />
+              </>}
+              <polygon points={pts(top)} fill={col} stroke={on ? shade(col, 0.6) : 'rgb(255 255 255 / 60%)'} strokeWidth={on ? 1.5 : 0.6} />
+            </g>
+          )
+        })}
+        {rows.map((r, i) => {
+          const a = ang(i), c = Math.cos(a)
+          // 密集時標籤沿半徑方向放射排在正圓外圈（傾斜壓扁會讓字疊在一起），再用細線連回扇形尖端；左半邊翻正，字由左往右讀
+          const [x, y] = dense ? [cx + c * (R + 14), cy + Math.sin(a) * (R + 14)] : Q(a, radius(r) + 10, height(r))
+          const deg = a * 180 / Math.PI + (c < 0 ? 180 : 0)
+          const anchor = Math.abs(c) < 0.25 ? 'middle' : c > 0 ? 'start' : 'end'
+          const bad = r.health === 'alert' || r.health === 'off'
+          if (dense) return (
+            <g key={r.key} pointerEvents="none">
+            <line x1={Q(a, radius(r), height(r))[0]} y1={Q(a, radius(r), height(r))[1]} x2={x} y2={y} stroke={CC.line} strokeWidth={0.6} opacity={hot && !on(r) ? 0.3 : 0.8} />
+            <text x={x} y={y} dominantBaseline="middle" textAnchor={c < 0 ? 'end' : 'start'} transform={`rotate(${deg.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)})`} fontSize={on(r) ? 10.5 : 9} fontWeight={on(r) || bad ? 700 : 500} pointerEvents="none"
+              fill={STATUS_TEXT[r.health]} stroke="#fff" strokeWidth={2.5} paintOrder="stroke" opacity={hot && !on(r) ? 0.45 : 1} className="cc-num">
+              <tspan fill={CC.text}>{nameOf(r)}</tspan> {valueOf(r)}
+            </text>
+            </g>
+          )
+          return (
+            <g key={r.key} pointerEvents="none" opacity={hot && r.key !== hot ? 0.35 : 1}>
+              <text x={x} y={y - 6} textAnchor={anchor} fontSize={10.5} fontWeight={600} fill={CC.text} stroke="#fff" strokeWidth={3} paintOrder="stroke">{short(r.name)}</text>
+              <text x={x} y={y + 6} textAnchor={anchor} fontSize={bad ? 11 : 10} fontWeight={bad ? 700 : 400} fill={STATUS_TEXT[r.health]} stroke="#fff" strokeWidth={3} paintOrder="stroke" className="cc-num">
+                {valueOf(r)}
+              </text>
+            </g>
+          )
+        })}
+      </svg>
+      <div className="text-right text-[11px]" style={{ color: CC.sub }}>拖曳旋轉・上下傾斜・雙擊切換俯視</div>
+    </section>
   )
 }

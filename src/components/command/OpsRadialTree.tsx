@@ -400,6 +400,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
             </div>
           )}
           {pathDcu && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full text-[14px]" />}
+          {workspace.scopeSummary && <div className="cone-side-summary cone-plain">{workspace.scopeSummary}</div>}
         </div>
       )}
       <div className="rt-legend">

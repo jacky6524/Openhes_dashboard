@@ -175,12 +175,8 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
   font-size: 12px; color: var(--cc-sub);
 }
-/* 立體鑽取底圖：細格線（取代原本的圓點） */
-.ops-drill-canvas {
-  background:
-    linear-gradient(var(--cc-line) 1px, transparent 1px) 0 0 / 28px 28px,
-    linear-gradient(90deg, var(--cc-line) 1px, transparent 1px) 0 0 / 28px 28px;
-}
+/* 立體鑽取底圖：不畫方格，跟其他畫面一樣素底 */
+.ops-drill-canvas { background: none; }
 .ops-flat-viewport {
   position: absolute; top: 104px; bottom: 12px; left: 12px;
   right: calc(24px + var(--ops-details-summary-width) + var(--ops-details-path-width) + var(--ops-details-gap));
@@ -494,3 +490,99 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
   transform: none; transition: left .3s ease, background-color .2s ease, border-color .2s ease;
 }
 @media (prefers-reduced-motion: reduce) { .cone-level-dock .cone-level-marker { transition: none; } }
+
+/* ===== 縣市以下：地圖與排行固定在右側（不能關），主畫面往左讓位 ===== */
+.cone-stage { position: absolute; inset: 0; }
+.cone-workspace[data-map-docked] { --map-dock-w: 352px; }
+/* 玻璃牆：圖面延伸到面板後面（中心只往左讓半個面板），隔著玻璃看得到 */
+.cone-workspace[data-map-docked] .cone-stage { right: calc(var(--map-dock-w) / 2); }
+.cone-map-dock {
+  position: absolute; z-index: 14; top: 12px; right: 12px; bottom: 58px; width: var(--map-dock-w);
+  display: flex; flex-direction: column; overflow: hidden;
+  border: 0; border-radius: 14px;
+  background: linear-gradient(160deg, rgb(255 255 255 / 30%), rgb(255 255 255 / 12%));
+  backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  box-shadow: 0 10px 30px rgb(40 30 60 / 8%);
+}
+/* 玻璃裡的內容不要再蓋實心底 */
+.cone-map-dock .cc-ops-panel { background: transparent !important; }
+.cone-map-dock .cone-drawer-heading { border-bottom: 0; }
+/* 不支援背景模糊的瀏覽器：退回較不透明的白，字才讀得到 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .cone-map-dock { background: rgb(255 255 255 / 90%); }
+}
+.cone-map-dock .cc-ops-panel { flex: 1; min-height: 0; overflow-y: auto; }
+.cone-map-dock .ops-scope-map { height: 300px; }
+.cone-map-dock .cc-ops-panel > .flex-1 { flex: none; min-height: 260px; overflow: visible; }
+.cone-workspace[data-map-docked] :is(.cone-help-drawer, .cone-details-pop) { right: calc(var(--map-dock-w) + 24px); }
+.cone-workspace[data-map-docked] .cone-pagers-overlay { right: calc(var(--map-dock-w) + 24px); }
+
+/* 旁欄資訊在右側時，地圖與排行換到左邊（不跟大標、跨台連線卡打結） */
+.cone-workspace[data-map-docked="left"] .cone-map-dock { right: auto; left: 12px; bottom: 96px; }
+.cone-workspace[data-map-docked="left"] .cone-stage { right: 0; left: calc(var(--map-dock-w) / 2); }
+.cone-workspace[data-map-docked="left"] :is(.cone-help-drawer, .cone-details-pop, .cone-pagers-overlay) { right: 12px; }
+.cone-workspace[data-map-docked="left"] .cone-pagers-overlay { right: 12px; }
+[data-cc]:has(.cone-workspace[data-map-docked="left"]) .cc-side-logo { left: calc(352px + 36px); }
+
+/* 指標落在旁欄最下方，跟大標、翻頁、跨台連線卡一起出現 */
+.cone-side-summary { padding: 10px 12px; width: 220px; pointer-events: auto; }
+.cone-side-info[data-side="right"] .cone-side-summary { text-align: left; }
+/* 地圖在左側時，左邊貼齊的圖例往右讓出玻璃面板 */
+.cone-workspace[data-map-docked="left"] .rt-legend { left: calc(var(--map-dock-w) / 2 + 12px); }
+
+/* ===== 旁欄裡的指標：放大並重新排版 =====
+   標題一行；圓環在左、三個電表數字在右；DCU 四個數字排成 2×2 的格子 */
+.cone-side-summary { width: 340px; max-width: 100%; padding: 14px 16px; }
+.cone-side-summary .cone-inline-summary { display: grid; gap: 12px; }
+.cone-side-summary .cone-summary-heading { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }
+.cone-side-summary .cone-summary-heading h2 { font-size: 20px; line-height: 1.25; }
+.cone-side-summary .cone-summary-heading > span { font-size: 13px; }
+.cone-side-summary .cone-summary-meters { flex-direction: row; align-items: center; gap: 16px; }
+.cone-side-summary .cone-donut { width: 112px !important; height: 112px !important; }
+.cone-side-summary .cone-donut-cap { font-size: 12px; }
+.cone-side-summary .cone-donut-num { font-size: 18px; }
+.cone-side-summary .cone-summary-meter-values { gap: 8px; flex: 1; }
+.cone-side-summary .cone-stat-label { font-size: 14px; gap: 6px; }
+.cone-side-summary .cone-stat-label i { width: 8px; height: 8px; }
+.cone-side-summary .cone-stat-value { font-size: 20px; font-weight: 700; }
+.cone-side-summary .cone-stat-value span { font-size: 13px; }
+.cone-side-summary .cone-summary-dcus { grid-template-columns: 1fr 1fr; gap: 10px 16px; padding-top: 12px; font-size: 13px; }
+.cone-side-summary .cone-summary-dcus > div { flex-direction: column; align-items: flex-start; gap: 2px; }
+.cone-side-summary .cone-summary-dcus dd { margin: 0; font-size: 20px; }
+
+/* 玻璃再透明一點：面板裡原本實心白的卡片、表頭也改半透明 */
+.cone-map-dock .bg-white, .cone-map-dock thead { background: rgb(255 255 255 / 45%) !important; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.cone-map-dock [class*="border"][class*="rounded"] { background-color: rgb(255 255 255 / 35%); }
+/* 玻璃面板不顯示捲軸（仍可用滾輪、觸控板捲動） */
+.cone-map-dock, .cone-map-dock * { scrollbar-width: none; }
+.cone-map-dock ::-webkit-scrollbar, .cone-map-dock::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.cone-map-dock .cc-scroll::-webkit-scrollbar, .cone-map-dock .cc-ops-panel::-webkit-scrollbar { display: none; width: 0; }
+
+/* ===== 地圖與排行：跟左側旁欄一樣不要方框——不畫底、框、陰影、圓角，內容直接浮在背景上 =====
+   沒有底就不能讓圖面跑到面板後面，主畫面改成完整讓出面板寬度 */
+.cone-map-dock { background: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; box-shadow: none; border-radius: 0; }
+.cone-workspace[data-map-docked="right"] .cone-stage { right: calc(var(--map-dock-w) + 12px); }
+.cone-workspace[data-map-docked="left"] .cone-stage { left: calc(var(--map-dock-w) + 12px); }
+.cone-workspace[data-map-docked="left"] .rt-legend { left: 12px; }
+.cone-map-dock .bg-white, .cone-map-dock thead { background: transparent !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+.cone-map-dock [class*="border"] { border-color: transparent !important; }
+.cone-map-dock [class*="border"][class*="rounded"] { background-color: transparent; }
+.cone-map-dock .mini-map-card { background: none !important; border: 0 !important; padding-inline: 0; }
+/* 原點一定置中：地圖面板固定時，主畫面左右各讓出一樣寬，中心永遠在整個畫面正中間 */
+.cone-workspace[data-map-docked] .cone-stage { left: calc(var(--map-dock-w) + 12px); right: calc(var(--map-dock-w) + 12px); }
+/* 修正：主畫面一律佔滿整個畫面（原點自然在正中央），旁欄貼齊畫面左右邊緣，不被推進圖面中間 */
+.cone-workspace[data-map-docked] .cone-stage { left: 0; right: 0; }
+
+/* ===== 地圖與排行：玻璃直帶——貼齊畫面最上與最下、沒有圓角、沒有陰影 ===== */
+.cone-workspace[data-map-docked] .cone-map-dock {
+  top: 0; bottom: 0; width: calc(var(--map-dock-w) + 12px); z-index: 12; /* 右下工具列（z 13）浮在玻璃上 */
+  border-radius: 0; box-shadow: none; border: 0;
+  padding-top: 8px; padding-bottom: 58px; /* 底部留給工具列 */
+  background: linear-gradient(180deg, rgb(255 255 255 / 30%), rgb(255 255 255 / 14%)) !important;
+  backdrop-filter: blur(18px) saturate(1.4) !important; -webkit-backdrop-filter: blur(18px) saturate(1.4) !important;
+}
+.cone-workspace[data-map-docked="right"] .cone-map-dock { right: 0; left: auto; }
+.cone-workspace[data-map-docked="left"] .cone-map-dock { left: 0; right: auto; bottom: 0; padding-bottom: 110px; /* 左下有層級路徑 */ }
+/* 篩選、指標面板要浮在玻璃直帶上面，按了看得到 */
+.cone-workspace[data-map-docked] :is(.cone-filters, .cone-details-pop) { z-index: 15; }
+.cc-tree-theme .cone-workspace[data-map-docked] .cone-filters { background: rgb(247 242 243 / 97%); }

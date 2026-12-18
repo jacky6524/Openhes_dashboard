@@ -182,6 +182,7 @@ function CommandCenterBody() {
     mapDetails: <OpsPanel sel={sel} kpi={kpi} alarms={alarms} rank={rank} onRank={onRank} onAlarm={onAlarm}
       mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
     onCloseMap: () => setMapHover(null),
+    pinMap: !!sel.city,
     scopeSummary: !issuePoster && <OpsScopeSummary sel={sel} kpi={kpi} />,
     levelPath: !issuePoster && <ConeLevelTimeline levels={gauge.levels} reading={gauge.reading} onRoot={() => pick(EMPTY)} />,
   }

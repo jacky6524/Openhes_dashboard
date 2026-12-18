@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Gauge, HelpCircle, Map as MapIcon, SlidersHorizontal, X } from 'lucide-react'
 import type { Selection } from '@/data/commandCenter'
 import { SearchBox } from './Galaxy3D'
@@ -8,6 +8,8 @@ export interface OpsWorkspaceTools {
   onCloseMap: () => void
   scopeSummary: ReactNode
   levelPath: ReactNode
+  /** 縣市以下：地圖與排行固定在右側，不能關，主畫面讓出位置 */
+  pinMap?: boolean
 }
 
 export interface OpsCrumb {
@@ -31,7 +33,7 @@ interface Props extends OpsWorkspaceTools {
 
 type Pop = 'help' | 'map' | 'details' | 'filters'
 
-export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera, pagers, back, mapDetails, onCloseMap, scopeSummary, levelPath, children }: Props) {
+export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera, pagers, back, mapDetails, onCloseMap, scopeSummary, levelPath, pinMap, children }: Props) {
   // 右下角的按鈕一次只展開一個：說明、地圖與排行、範圍指標、篩選
   const [panel, setPanel] = useState<Pop | null>(null)
   const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({})
@@ -46,32 +48,57 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
     if (was) triggers.current[was]?.focus()
   }
   const hasDetails = !!scopeSummary
+  // 地圖與排行放在旁欄資訊（大標、跨台連線卡）的另一側，兩者不打結：旁欄在右，地圖就換到左邊，反之亦然
+  const stageRef = useRef<HTMLDivElement>(null)
+  const [dockSide, setDockSide] = useState<'left' | 'right'>('right')
+  // 旁欄裡已經放了指標時，右下的「指標」按鈕就不用了
+  const [summaryInline, setSummaryInline] = useState(false)
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const check = () => {
+      const side = stage.querySelector<HTMLElement>('.cone-side-info')?.dataset.side
+      setDockSide(side === 'right' ? 'left' : 'right')
+      setSummaryInline(!!stage.querySelector('.cone-side-summary'))
+    }
+    check()
+    const mo = new MutationObserver(check)
+    mo.observe(stage, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-side'] })
+    return () => mo.disconnect()
+  }, [])
   const tool = (id: Pop, icon: ReactNode, text: string) => (
     <button ref={(el) => { triggers.current[id] = el }} type="button" className="cone-tool" onClick={() => switchPanel(panel === id ? null : id)}
       aria-expanded={panel === id} aria-controls={panel === id ? panelId : undefined}>{icon} {text}</button>
   )
 
   return (
-    <section data-search-stage data-filters-open={panel === 'filters'} className="cone-workspace absolute inset-0 overflow-hidden" aria-label={label}
+    <section data-search-stage data-filters-open={panel === 'filters'} data-map-docked={pinMap ? dockSide : undefined} className="cone-workspace absolute inset-0 overflow-hidden" aria-label={label}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && panel && !event.defaultPrevented) {
           event.stopPropagation()
           closePanel()
         }
       }}>
-      {children}
+      {/* 主畫面：地圖固定在右側時往左縮，圖面跟著重新置中 */}
+      <div ref={stageRef} className="cone-stage">{children}</div>
+      {pinMap && (
+        <aside className="cone-map-dock" aria-label="地圖與排行">
+          <div className="cone-drawer-heading"><h2 className="text-[13px] font-bold">地圖與排行</h2></div>
+          {mapDetails}
+        </aside>
+      )}
       {/* 右下：說明、地圖與排行、範圍指標｜搜尋、視角、置中、篩選 */}
       <div className="cone-bottom-tools">
         {tool('help', <HelpCircle size={14} />, '說明')}
-        {tool('map', <MapIcon size={14} />, '地圖與排行')}
-        {hasDetails && tool('details', <Gauge size={14} />, '指標')}
+        {!pinMap && tool('map', <MapIcon size={14} />, '地圖與排行')}
+        {hasDetails && !summaryInline && tool('details', <Gauge size={14} />, '指標')}
         <span className="cone-bottom-sep" aria-hidden="true" />
         <SearchBox onPick={onPick} className="cone-search" />
         {camera}
         {resetCamera}
         {tool('filters', <SlidersHorizontal size={14} />, '篩選')}
       </div>
-      {(panel === 'help' || panel === 'map') && (
+      {(panel === 'help' || (panel === 'map' && !pinMap)) && (
         <aside id={panelId} className={panel === 'map' ? 'cone-map-drawer' : 'cone-help-drawer'} aria-label={panel === 'map' ? '地圖與排行' : '操作說明'}>
           <div className="cone-drawer-heading">
             <h2 className="text-[13px] font-bold">{panel === 'map' ? '地圖與排行' : '操作說明'}</h2>
@@ -81,7 +108,7 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
           {panel === 'map' ? mapDetails : <div className="cone-help-content">{help}</div>}
         </aside>
       )}
-      {panel === 'details' && hasDetails && (
+      {panel === 'details' && hasDetails && !summaryInline && (
         <div id={panelId} className="cone-details-pop" role="region" aria-label="範圍指標">
           <div className="cone-camera-details">{scopeSummary}</div>
         </div>
