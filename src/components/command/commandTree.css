@@ -681,3 +681,21 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 /* 篩選（含展開的圖例）不壓到右下工具列，太高就在自己範圍內捲動 */
 .cone-workspace[data-map-docked] .cone-filters { max-height: calc(100% - 360px) !important; overflow-y: auto; scrollbar-width: none; }
 .cone-workspace[data-map-docked] .cone-filters::-webkit-scrollbar { display: none; }
+/* 層級路徑一路延伸到畫面右邊，放在電表轉盤下層，不擋住電表 */
+.cone-workspace[data-map-docked="left"] .cone-level-dock { right: 12px; width: auto !important; max-width: none; z-index: 4 !important; }
+.cone-workspace[data-map-docked="right"] .cone-level-dock { left: 12px; right: calc(var(--map-dock-w) + 24px); width: auto !important; max-width: none; }
+.cone-meter-dial { z-index: 20 !important; }
+.cone-workspace[data-map-docked="left"] .cone-level-dock { right: 384px; }
+/* 電表層：路徑分成轉盤左右兩段（左三格、右兩格），中間空出轉盤，橫線從轉盤後面穿過 */
+.cone-level-dock[data-split] .cone-level-timeline ol {
+  display: grid;
+  grid-template-columns: repeat(3, calc(var(--dial-l) / 3)) calc(var(--dial-r) - var(--dial-l)) repeat(2, 1fr);
+}
+.cone-level-dock[data-split] .cone-level-timeline li:nth-child(4) { grid-column: 5; }
+.cone-level-dock[data-split] .cone-level-timeline li:nth-child(5) { grid-column: 6; }
+.cone-level-dock[data-split] .cone-level-timeline ol::before { right: calc((100% - var(--dial-r)) / 2 - 7.5px); }
+.cone-level-dock[data-split] .cone-level-marker { display: none; }
+.cone-level-dock[data-split] li[aria-current] .cone-level-dot {
+  width: 13px; height: 13px; margin-left: 1px; margin-top: -1px; border: 0; background: var(--cone-level-color);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cone-level-color) 25%, transparent);
+}

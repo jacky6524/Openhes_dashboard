@@ -90,6 +90,25 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
     const t = setInterval(fit, 800)
     return () => { ro.disconnect(); mo.disconnect(); clearInterval(t) }
   }, [pinMap])
+  // 電表層：層級路徑在轉盤處讓開，左邊排前三格、右邊排 DCU 與電表，橫線從轉盤後面穿過
+  useEffect(() => {
+    const ws = wsRef.current
+    if (!ws) return
+    const split = () => {
+      const dock = ws.querySelector<HTMLElement>('.cone-level-dock'), dial = ws.querySelector<HTMLElement>('.cone-meter-dial')
+      if (!dock) return
+      if (!dial) { if (dock.dataset.split) { delete dock.dataset.split } return }
+      const d = dock.getBoundingClientRect(), r = dial.getBoundingClientRect()
+      const l = Math.round(r.left - d.left - 8), rr = Math.round(r.right - d.left + 8)
+      if (l < 120 || rr > d.width - 120) { delete dock.dataset.split; return }
+      dock.dataset.split = 'true'
+      dock.style.setProperty('--dial-l', `${l}px`)
+      dock.style.setProperty('--dial-r', `${rr}px`)
+    }
+    split()
+    const t = setInterval(split, 400)
+    return () => clearInterval(t)
+  }, [])
   const tool = (id: Pop, icon: ReactNode, text: string) => (
     <button ref={(el) => { triggers.current[id] = el }} type="button" className="cone-tool" onClick={() => switchPanel(panel === id ? null : id)}
       aria-expanded={panel === id} aria-controls={panel === id ? panelId : undefined}>{icon} {text}</button>

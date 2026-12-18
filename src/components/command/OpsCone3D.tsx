@@ -1167,7 +1167,7 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
   const col = cur ? STATUS_TEXT[cur.health] : CC.sub
   const btn = 'absolute bottom-3 h-10 w-10 grid place-items-center rounded-full border bg-white hover:bg-slate-50 shadow-sm touch-none'
   return (
-    <div className="absolute -translate-x-1/2 bottom-0 z-10 select-none"
+    <div className="cone-meter-dial absolute -translate-x-1/2 bottom-0 z-10 select-none"
       style={{ left: `min(max(50%, ${384 + DIAL / 2}px), max(50%, calc(100% - ${DIAL / 2}px)))` }} onWheel={onWheel} data-dial>
       <div className="relative" style={{ width: DIAL, height: c + 4, overflow: 'hidden' }}>
         <svg width={DIAL} height={DIAL} style={{ position: 'absolute', left: 0, top: 0 }}>
