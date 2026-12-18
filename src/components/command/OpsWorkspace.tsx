@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Gauge, HelpCircle, Map as MapIcon, SlidersHorizontal, X } from 'lucide-react'
+import { Gauge, HelpCircle, Map as MapIcon, SlidersHorizontal, X, ListOrdered } from 'lucide-react'
 import type { Selection } from '@/data/commandCenter'
 import { SearchBox } from './Galaxy3D'
 
@@ -10,6 +10,8 @@ export interface OpsWorkspaceTools {
   levelPath: ReactNode
   /** 縣市以下：地圖與排行固定在右側，不能關，主畫面讓出位置 */
   pinMap?: boolean
+  /** 地圖固定時：地圖單獨放右上角，原位置換成範圍指標 */
+  cornerMap?: ReactNode
 }
 
 export interface OpsCrumb {
@@ -66,13 +68,35 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
     mo.observe(stage, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-side'] })
     return () => mo.disconnect()
   }, [])
+  // 地圖與排行面板：面板內容＋篩選當成一整塊，緊湊排列後在畫面上下置中
+  const wsRef = useRef<HTMLElement>(null)
+  useEffect(() => {
+    const ws = wsRef.current
+    if (!ws || !pinMap) return
+    const fit = () => {
+      const panel = ws.querySelector<HTMLElement>('.cone-map-dock > .cc-ops-panel')
+      const filters = ws.querySelector<HTMLElement>('.cone-filters')
+      if (!panel) return
+      const H = ws.clientHeight, h = panel.scrollHeight, f = filters && getComputedStyle(filters).display !== 'none' ? filters.offsetHeight : 0
+      const pad = Math.max(58, (H - h - f - 16) / 2)
+      ws.style.setProperty('--stack-pad', `${Math.round(pad)}px`)
+      ws.style.setProperty('--stack-filters', `${f}px`)
+    }
+    fit()
+    const ro = new ResizeObserver(fit)
+    ro.observe(ws)
+    const mo = new MutationObserver(() => requestAnimationFrame(fit))
+    mo.observe(ws, { subtree: true, childList: true })
+    const t = setInterval(fit, 800)
+    return () => { ro.disconnect(); mo.disconnect(); clearInterval(t) }
+  }, [pinMap])
   const tool = (id: Pop, icon: ReactNode, text: string) => (
     <button ref={(el) => { triggers.current[id] = el }} type="button" className="cone-tool" onClick={() => switchPanel(panel === id ? null : id)}
       aria-expanded={panel === id} aria-controls={panel === id ? panelId : undefined}>{icon} {text}</button>
   )
 
   return (
-    <section data-search-stage data-filters-open={panel === 'filters'} data-map-docked={pinMap ? dockSide : undefined} className="cone-workspace absolute inset-0 overflow-hidden" aria-label={label}
+    <section ref={wsRef} data-search-stage data-filters-open={panel === 'filters'} data-map-docked={pinMap ? dockSide : undefined} className="cone-workspace absolute inset-0 overflow-hidden" aria-label={label}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && panel && !event.defaultPrevented) {
           event.stopPropagation()
@@ -84,6 +108,7 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
       {pinMap && (
         <aside className="cone-map-dock" aria-label="地圖與排行">
           <div className="cone-drawer-heading"><h2 className="text-[13px] font-bold">地圖與排行</h2></div>
+          {scopeSummary && <div className="cone-dock-summary cone-side-summary cone-plain">{scopeSummary}</div>}
           {mapDetails}
         </aside>
       )}
@@ -91,12 +116,12 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
       <div className="cone-bottom-tools">
         {tool('help', <HelpCircle size={14} />, '說明')}
         {!pinMap && tool('map', <MapIcon size={14} />, '地圖與排行')}
-        {hasDetails && !summaryInline && tool('details', <Gauge size={14} />, '指標')}
+        {hasDetails && !summaryInline && !pinMap && tool('details', <Gauge size={14} />, '指標')}
         <span className="cone-bottom-sep" aria-hidden="true" />
         <SearchBox onPick={onPick} className="cone-search" />
         {camera}
         {resetCamera}
-        {tool('filters', <SlidersHorizontal size={14} />, '篩選')}
+        {pinMap ? tool('filters', <ListOrdered size={14} />, '排行') : tool('filters', <SlidersHorizontal size={14} />, '篩選')}
       </div>
       {(panel === 'help' || (panel === 'map' && !pinMap)) && (
         <aside id={panelId} className={panel === 'map' ? 'cone-map-drawer' : 'cone-help-drawer'} aria-label={panel === 'map' ? '地圖與排行' : '操作說明'}>

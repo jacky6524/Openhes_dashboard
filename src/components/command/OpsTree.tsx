@@ -207,7 +207,7 @@ export function OpsTree({ sel, onPick, onHover, hoverCity }: Props) {
 export function OpsTreeLegend() {
   return (
     <div className="cone-filters ops-tree-legend">
-      <details className="cone-legend">
+      <details className="cone-legend" open>
         <summary>圖例 <ChevronDown size={13} /></summary>
         <div className="grid grid-cols-2 gap-1 mb-2">
           {TIER_LABEL.map(([k, t]) => <span key={k} className="flex items-center gap-1"><i className="inline-block w-4 h-[3px] rounded" style={{ background: RADIAL_COLORS[k] }} />{t}</span>)}

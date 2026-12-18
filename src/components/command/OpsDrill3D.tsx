@@ -982,6 +982,7 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
       {/* 旁欄：比照立體樹 1.0 的視窗系統——大標、行政區、跨台連線、指標排成一欄；地圖與排行會自動換到另一側 */}
       {where && (
         <div className="cone-side-info" data-side="right">
+          {workspace.pinMap && workspace.cornerMap && <div className="cone-side-map" aria-label="縣市 DCU 連線率">{workspace.cornerMap}</div>}
           <div className="cone-where" aria-live="polite">
             {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
             {where.pre && <div className="cone-where-trail">{where.pre}</div>}
@@ -1009,7 +1010,7 @@ function Legend({ tiers, onTiers, root, hasDial }: { tiers: Record<Health, boole
   const row = 'flex items-center gap-2 whitespace-nowrap h-5'
   return (
     <div className={`cone-filters${hasDial ? ' cone-filters-dial' : ''}`}>
-      <div className="mt-1.5 mb-1 text-[10.5px]" style={{ color: CC.sub }}>連線分級（點選篩選）</div>
+      <div className="ops-sec-title mt-1.5 mb-1 text-[10.5px]" style={{ color: CC.sub }}>連線分級</div>
       <SlidingMenu label="連線分級篩選" className="cc-slider-grid cc-slider-multiple cone-filter-tiers" hoverOnly>
         {TIERS.map(([h, t]) => {
           const on = tiers[h]
@@ -1021,7 +1022,7 @@ function Legend({ tiers, onTiers, root, hasDial }: { tiers: Record<Health, boole
           )
         })}
       </SlidingMenu>
-      <details className="cone-legend">
+      <details className="cone-legend" open>
         <summary>圖例 <ChevronDown size={13} /></summary>
         {root
           ? <div className={row}><i className="w-3 h-3 rounded-full" style={{ background: RADIAL_COLORS.normal }} />縣市（顏色＝狀態，高度＝斷線 DCU 數）</div>

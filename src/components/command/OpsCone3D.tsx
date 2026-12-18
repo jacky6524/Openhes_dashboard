@@ -978,6 +978,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
 
       {(sel.district || pagers || (pathDcu && !opt.issueOnly)) && (
         <div className="cone-side-info" data-side={infoSide}>
+          {workspace.pinMap && workspace.cornerMap && <div className="cone-side-map" aria-label="縣市 DCU 連線率">{workspace.cornerMap}</div>}
           {where && (
             <div className="cone-where" aria-live="polite">
               {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
@@ -1263,7 +1264,7 @@ function ConeFilters({ opt, onChange, meterScope, hasDial }: { opt: ConeOpt; onC
           </button>
         ))}
       </SlidingMenu>
-      <details className="cone-legend"><summary>圖例 <ChevronDown size={13} /></summary><ConeLegend /></details>
+      <details className="cone-legend" open><summary>圖例 <ChevronDown size={13} /></summary><ConeLegend /></details>
       </>}
     </div>
   )

@@ -586,3 +586,98 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 /* 篩選、指標面板要浮在玻璃直帶上面，按了看得到 */
 .cone-workspace[data-map-docked] :is(.cone-filters, .cone-details-pop) { z-index: 15; }
 .cc-tree-theme .cone-workspace[data-map-docked] .cone-filters { background: rgb(247 242 243 / 97%); }
+
+/* ===== 地圖與排行固定時：地圖只留地圖本身；DCU 排行表與篩選對調 ===== */
+/* 1) 地圖：拿掉「縣市 DCU 連線率」小標與下方縣市資訊卡，只留地圖 */
+.cone-map-dock .ops-scope-map-title, .cone-map-dock .mini-map-card { display: none; }
+.cone-map-dock .ops-scope-map { height: 230px; }
+/* 2) 篩選常駐在面板底部（原本排行表的位置） */
+.cone-workspace[data-map-docked] .cone-map-dock { padding-bottom: 268px; }
+.cone-workspace[data-map-docked] .cone-filters,
+.cone-workspace[data-map-docked]:not([data-filters-open="true"]) .cone-filters {
+  display: block; top: auto; bottom: 58px; width: calc(var(--map-dock-w) - 12px); max-height: 200px; overflow-y: auto;
+  background: none !important; box-shadow: none; border: 0; border-top: 1px solid var(--cc-line); border-radius: 0; z-index: 13;
+}
+.cone-workspace[data-map-docked="right"] .cone-filters { right: 12px; left: auto; }
+.cone-workspace[data-map-docked="left"] .cone-filters { left: 12px; right: auto; }
+/* 3) 排行表改成右下「排行」按鈕打開的浮動面板（原本篩選的位置） */
+.cone-workspace[data-map-docked] .cone-map-dock .ops-rank-table {
+  position: absolute; display: none; left: 12px; right: 12px; bottom: 58px; height: min(440px, calc(100% - 120px));
+  padding: 4px 14px 10px; border-radius: 12px; background: rgb(247 242 243 / 97%);
+  box-shadow: 0 18px 40px rgb(40 20 30 / 14%); z-index: 16;
+}
+.cone-workspace[data-map-docked][data-filters-open="true"] .cone-map-dock .ops-rank-table { display: flex; }
+/* 排行打開時，把常駐篩選先收起來，避免文字疊在排行表下面 */
+.cone-workspace[data-map-docked][data-filters-open="true"] .cone-filters { visibility: hidden; }
+
+/* ===== 地圖與電表數指標互換：地圖固定在畫面右上角，原本地圖的位置換成範圍指標 ===== */
+.cone-workspace[data-map-docked] .cone-map-dock .ops-scope-map { display: none; }
+.cone-corner-map { position: absolute; top: 12px; right: 12px; width: var(--map-dock-w); height: 230px; z-index: 14; }
+.cone-corner-map .mini-map-card { display: none; }
+.cone-dock-summary { width: auto !important; padding: 6px 0 12px !important; flex-shrink: 0; }
+/* 地圖面板在右側：面板內容從地圖下方開始 */
+
+.cone-workspace[data-map-docked="right"] .cone-map-dock .cone-drawer-heading { position: absolute; top: 8px; left: 12px; }
+
+/* 固定面板不顯示「地圖與排行」標題 */
+.cone-map-dock > .cone-drawer-heading { display: none !important; }
+/* 篩選、指標、排行在固定面板裡不顯示捲軸 */
+.cone-workspace[data-map-docked] :is(.cone-filters, .cone-dock-summary, .ops-rank-table, .ops-rank-table *) { scrollbar-width: none; }
+.cone-workspace[data-map-docked] :is(.cone-filters, .cone-dock-summary, .ops-rank-table, .ops-rank-table *)::-webkit-scrollbar { display: none; width: 0; height: 0; }
+/* 指標區左右留白，跟趨勢圖對齊，不貼邊 */
+.cone-workspace[data-map-docked] .cone-dock-summary { padding: 8px 16px 16px !important; box-sizing: border-box; max-width: 100%; overflow: hidden; }
+/* 右上角地圖：限制在框內，不壓到下方 */
+.cone-corner-map { display: flex; flex-direction: column; padding: 8px 16px 0; box-sizing: border-box; overflow: hidden; }
+
+/* 右上地圖置中在框內 */
+.cone-corner-map svg { margin: 0 auto; }
+
+/* 地圖放在旁欄最上面（位置大標之上），跟整欄一起上下置中 */
+.cone-side-map { width: min(320px, 100%); height: 210px; display: flex; flex-direction: column; overflow: hidden; flex-shrink: 0; }
+.cone-side-map .mini-map-card { display: none; }
+.cone-side-info { max-height: calc(100% - 24px); }
+/* 面板在左側時，層級路徑排到面板右邊，不被蓋住 */
+.cone-workspace[data-map-docked="left"] .cone-level-dock { left: calc(var(--map-dock-w) + 24px) !important; z-index: 15; }
+/* 畫面沒有旁欄時（例如立體樹 1.0 的區處層），地圖退回面板最上面顯示，不會消失 */
+.cone-workspace[data-map-docked]:not(:has(.cone-side-info)) .cone-map-dock .ops-scope-map { display: flex; order: -1; }
+.cone-workspace[data-map-docked]:not(:has(.cone-side-info)) .cone-map-dock { display: flex; flex-direction: column; }
+
+/* 指標區放回旁欄：排在地圖、位置大標下面，整欄上下置中；只有沒有旁欄的畫面才放在面板裡 */
+.cone-workspace[data-map-docked]:has(.cone-side-info) .cone-map-dock .cone-dock-summary { display: none; }
+/* 左邊（地圖與排行面板）內容也上下置中：趨勢圖、排行圖在篩選上方的空間裡置中 */
+.cone-workspace[data-map-docked] .cone-map-dock { display: flex; flex-direction: column; justify-content: center; }
+.cone-workspace[data-map-docked] .cone-map-dock > .cc-ops-panel { flex: 0 1 auto; max-height: 100%; }
+.cone-workspace[data-map-docked] .cone-map-dock .ops-rank-table { flex: none; }
+/* 右欄：地圖略縮，整欄留出上下空間，不碰到右下工具列 */
+.cone-side-map { height: 180px; }
+.cone-workspace[data-map-docked] .cone-side-info { max-height: calc(100% - 140px); }
+/* 面板小節標題改成大標，跟範圍標題（嘉義縣・嘉義區處…）同字級 */
+.ops-sec-title { font-size: 15px !important; font-weight: 700 !important; color: var(--cc-text, #1f1a1c) !important; }
+.ops-sec-title .ops-sec-note { font-size: 11px; font-weight: 400; color: var(--cc-sub, #8a7f84); margin-left: 2px; }
+/* 面板內容緊湊排列、整塊上下置中，不留大段空白 */
+.cone-workspace[data-map-docked] .cone-map-dock > .cc-ops-panel { flex: 0 0 auto; }
+.cone-workspace[data-map-docked] .cone-map-dock .cc-ops-panel > * { flex-grow: 0 !important; }
+.cone-workspace[data-map-docked] .cone-map-dock .ops-rank-table:not([style*="flex"]) { flex: none; }
+.cone-workspace[data-map-docked] .cone-filters { padding-top: 10px; }
+/* 面板內容緊接在篩選上方，兩者整塊上下置中（間距由 --stack-pad 算出） */
+.cone-workspace[data-map-docked] .cone-map-dock {
+  justify-content: flex-end !important;
+  padding-top: 8px !important;
+  padding-bottom: calc(var(--stack-pad, 58px) + var(--stack-filters, 170px) + 4px) !important;
+}
+.cone-workspace[data-map-docked] .cone-filters { bottom: var(--stack-pad, 58px) !important; top: auto !important; max-height: none !important; }
+/* 面板與篩選裡都不要上下分隔橫線 */
+.cone-workspace[data-map-docked] :is(.cone-map-dock, .cone-filters, .cone-side-info),
+.cone-workspace[data-map-docked] :is(.cone-map-dock, .cone-filters, .cone-side-info) * { border-top-width: 0 !important; border-bottom-width: 0 !important; }
+.cone-workspace[data-map-docked] :is(.cone-map-dock, .cone-filters) hr { display: none; }
+/* 內容放不下時從頂端排起（不被推出畫面），可捲動但不顯示捲軸 */
+.cone-workspace[data-map-docked] .cone-map-dock { justify-content: safe flex-end !important; overflow-y: auto; scrollbar-width: none; }
+.cone-workspace[data-map-docked] .cone-map-dock::-webkit-scrollbar { display: none; }
+.cone-workspace[data-map-docked] .cone-map-dock > .cc-ops-panel { flex-shrink: 0; max-height: none; }
+/* 內容只在篩選上方的空間裡，放不下就在那段空間內捲動，不跟篩選疊在一起 */
+.cone-workspace[data-map-docked] .cone-map-dock { overflow: hidden !important; }
+.cone-workspace[data-map-docked] .cone-map-dock > .cc-ops-panel { flex: 0 1 auto !important; min-height: 0; max-height: 100% !important; overflow-y: auto; scrollbar-width: none; }
+.cone-workspace[data-map-docked] .cone-map-dock > .cc-ops-panel::-webkit-scrollbar { display: none; }
+/* 篩選（含展開的圖例）不壓到右下工具列，太高就在自己範圍內捲動 */
+.cone-workspace[data-map-docked] .cone-filters { max-height: calc(100% - 360px) !important; overflow-y: auto; scrollbar-width: none; }
+.cone-workspace[data-map-docked] .cone-filters::-webkit-scrollbar { display: none; }

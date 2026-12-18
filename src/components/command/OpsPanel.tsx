@@ -77,6 +77,11 @@ export function OpsPanel(props: Props) {
   )
 }
 
+/** 地圖固定在畫面上時，地圖單獨放在右上角 */
+export function OpsCornerMap({ sel, mapHover, onMapHover, onMapPick }: Pick<Props, 'sel' | 'mapHover' | 'onMapHover' | 'onMapPick'>) {
+  return <MiniTaiwanMap light palette={RADIAL_COLORS} selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
+}
+
 function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, onMapHover, onMapPick, title }: Props & { title: string }) {
   const off = alarms.filter((a) => a.kind === 'dcuOffline'), mis = alarms.filter((a) => a.kind === 'misassigned')
   const [tab, setTab] = useState(0)
@@ -90,7 +95,7 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
     <>
       {/* 每一層都保留台灣地圖；縣市以下再加趨勢圖，電表層加明細 */}
       <div className="ops-scope-map pt-3 shrink-0 flex flex-col" data-compact={sel.city ? '' : undefined}>
-        <div className="text-[12.5px] font-semibold mb-1">縣市 DCU 連線率</div>
+        <div className="ops-scope-map-title text-[12.5px] font-semibold mb-1">縣市 DCU 連線率</div>
         <MiniTaiwanMap light palette={RADIAL_COLORS} selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
       </div>
       {sel.meterId ? <MeterDetail id={sel.meterId} />
@@ -99,7 +104,8 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
       {/* 排行圖：套用立體樹 2.0 的扇形樣式，資料就是下方的排行 */}
       <RankRose rank={rank} title={title} hot={hot} onHot={setHot} onRank={onRank} />
 
-      {/* 頁籤表格 */}
+      {/* 頁籤表格（地圖固定在畫面上時，改由右下「排行」按鈕打開，原位置換成篩選） */}
+      <div className="ops-rank-table flex-1 min-h-0 flex flex-col">
       <SlidingMenu label="戰情摘要" className="mt-3 shrink-0 text-[12.5px]">
         {tabs.map((x, i) => (
           <button key={x.label} type="button" data-menu-item="" aria-pressed={i === tab} onClick={() => setTab(i)}
@@ -111,6 +117,7 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
       </SlidingMenu>
       <div className="flex-1 min-h-0 overflow-y-auto cc-scroll -mr-3 pr-3 pb-3">
         {tab === 0 ? <RankTable rank={rank} sel={sel} onRank={onRank} palette={RADIAL_COLORS} hot={hot} onHot={setHot} /> : <AlarmTable rows={tab === 1 ? off : mis} onPick={onAlarm} />}
+      </div>
       </div>
     </>
   )
@@ -167,14 +174,13 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
   return (
     <div className="pt-3 shrink-0">
       <div className="flex items-center text-[12.5px]">
-        <span className="font-semibold">{caption}趨勢</span>
+        <span className="ops-sec-title font-semibold">{caption}趨勢</span>
         <SlidingMenu label="趨勢區間" className="ml-auto cc-slider-numbers text-[11.5px]">
           {(['週', '月', '季', '年'] as const).map((s) => (
             <button key={s} type="button" data-menu-item="" aria-pressed={span === s} onClick={() => setSpan(s)}>{s}</button>
           ))}
         </SlidingMenu>
       </div>
-      <div className="text-[11px] mt-0.5" style={{ color: CC.sub }}>一根細線一{span === '年' ? '個月' : span === '季' ? '週' : '天'} · 點＝連線率 · 最低 3 點標數字（示範資料）</div>
       <svg key={span + seed} width={W} height={H} className="block mt-1 ed-chart">
         {[lo, hi].map((v) => <text key={v} x={20} y={y(v) + 3} textAnchor="end" fontSize={10} fill={CC.sub} className="cc-num">{Math.round(v)}</text>)}
         {pts.map((v, i) => {
@@ -343,10 +349,7 @@ function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; ti
   return (
     <section className="mt-3 shrink-0" aria-label="排行圖">
       <div className="flex items-baseline justify-between">
-        <div className="text-[12.5px] font-semibold">排行圖</div>
-        <div className="text-[11px]" style={{ color: CC.sub }}>
-          長度＝{unit}・高度＝斷線・顏色＝連線率{rank.rows.length > ROSE_MAX ? `・最差 ${ROSE_MAX}／共 ${rank.rows.length}` : ''}
-        </div>
+        <div className="ops-sec-title text-[12.5px] font-semibold">排行圖</div>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="block w-full select-none touch-none" role="group" aria-label={`${title} 的下層排行圖（立體）`}
         style={{ cursor: drag.current?.moved ? 'grabbing' : 'grab' }}
@@ -402,7 +405,6 @@ function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; ti
           )
         })}
       </svg>
-      <div className="text-right text-[11px]" style={{ color: CC.sub }}>拖曳旋轉・上下傾斜・雙擊切換俯視</div>
     </section>
   )
 }

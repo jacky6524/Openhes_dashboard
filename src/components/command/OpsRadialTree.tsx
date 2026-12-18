@@ -365,6 +365,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
       </div>
       {side && (
         <div className="cone-side-info" data-side="right">
+          {workspace.pinMap && workspace.cornerMap && <div className="cone-side-map" aria-label="縣市 DCU 連線率">{workspace.cornerMap}</div>}
           {where && (
             <div className="cone-where" aria-live="polite">
               {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}

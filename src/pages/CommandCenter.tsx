@@ -25,7 +25,7 @@ import { OpsTree, OpsTreeLegend } from '@/components/command/OpsTree'
 import { OpsRadialTree } from '@/components/command/OpsRadialTree'
 import { OpsDrill3D, type DrillDim } from '@/components/command/OpsDrill3D'
 import { OpsCone3D, coneIssueSelection, DEFAULT_CONE, type ConeOpt } from '@/components/command/OpsCone3D'
-import { OpsPanel, OpsScopeSummary, meterLabel } from '@/components/command/OpsPanel'
+import { OpsPanel, OpsCornerMap, OpsScopeSummary, meterLabel } from '@/components/command/OpsPanel'
 import { OpsWorkspace, type OpsCrumb, type OpsWorkspaceTools } from '@/components/command/OpsWorkspace'
 import { MiniTaiwanMap } from '@/components/command/MiniTaiwanMap'
 import { LevelGauge, type GaugeLevel } from '@/components/command/LevelGauge'
@@ -183,6 +183,7 @@ function CommandCenterBody() {
       mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
     onCloseMap: () => setMapHover(null),
     pinMap: !!sel.city,
+    cornerMap: <OpsCornerMap sel={sel} mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
     scopeSummary: !issuePoster && <OpsScopeSummary sel={sel} kpi={kpi} />,
     levelPath: !issuePoster && <ConeLevelTimeline levels={gauge.levels} reading={gauge.reading} onRoot={() => pick(EMPTY)} />,
   }
