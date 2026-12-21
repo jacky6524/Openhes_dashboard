@@ -22,9 +22,10 @@ import { DCUS, cityStats, dcuById, meterById, metersExpectedAll, metersExpectedO
 import { dcuStat } from '@/data/dcuMetrics'
 import { dcuHealth, meterHealth, officeLabel, officesOfCity, type Health, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS, STATUS, STATUS_TEXT } from './ccTheme'
-import { OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
+import { OpsSideInfo, OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
 import { createOutwardLabelLayout } from './outwardLabels'
+import { fitChartWidth } from './fitChartWidth'
 import { TIER, TIER_LABEL } from './OpsTree'
 import type { HoverInfo } from './types'
 
@@ -548,6 +549,11 @@ function liveLines(segs: () => number[], m: LineMaterial, dashed: boolean) {
   return { ls, update }
 }
 
+function focusedBranch(L: Layout) {
+  const anchor = L.dial?.dcu.key ?? L.path[L.path.length - 1].key
+  return new Set([anchor, ...L.nodes.filter((p) => p.par === anchor).map((p) => p.n.key)])
+}
+
 /**
  * prev＝上一個場景各節點目前的位置：留下的節點從原位滑到新位置，
  * 新長出的節點從來源節點（par）的位置一路展開、由小變大。
@@ -558,8 +564,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
   const mats: LineMaterial[] = []
   const labels: Built['labels'] = []
   const contextMats: { material: THREE.Material; opacity: number }[] = []
-  const anchor = L.dial?.dcu.key ?? L.path[L.path.length - 1].key
-  const branch = new Set([anchor, ...L.nodes.filter((p) => p.par === anchor).map((p) => p.n.key)])
+  const branch = focusedBranch(L)
   const contextPoints = new Set(L.nodes.filter((p) => !branch.has(p.n.key) && (!p.par || !branch.has(p.par))).map((p) => p.p))
   const addContext = (material: THREE.Material) => contextMats.push({ material, opacity: material.opacity })
   const lineMat = (p: ConstructorParameters<typeof LineMaterial>[0]) => {
@@ -817,13 +822,23 @@ const VIEWS = [
   { id: 'explore', name: '探索', icon: Orbit },
   { id: 'top', name: '俯視', icon: CircleDot },
 ] as const
-const recenter = (engine: Engine, layout: Layout, view: ConeView) => {
-  const aspect = Math.min(1, engine.resolution.x / engine.resolution.y)
+const recenter = (engine: Engine, viewport: HTMLDivElement, layout: Layout, view: ConeView) => {
+  const scoped = layout.path.length > 1
+  const width = scoped ? viewport.clientWidth || engine.resolution.x : engine.resolution.x
+  const height = scoped ? viewport.clientHeight || engine.resolution.y : engine.resolution.y
+  const aspect = Math.min(1, width / height)
   const topDistance = Math.max(96, layout.topRadius / (Math.tan(Math.PI / 12) * aspect * 0.74) - LEVEL_H)
   const topTarget = layout.topTarget.clone()
   const meterFocus = !!layout.dial && layout.dial.si >= 0
-  const distance = view === 'top' ? topDistance * (meterFocus ? 1.17 : 1) : layout.dist
-  engine.flyTo(view === 'top' ? topTarget : layout.target, distance, VIEW_DIR[view])
+  const target = view === 'top' ? topTarget : layout.target
+  const direction = VIEW_DIR[view]
+  let distance = view === 'top' ? topDistance * (meterFocus ? 1.17 : 1) : layout.dist
+  if (scoped) {
+    const branch = focusedBranch(layout)
+    const visibleBranch = layout.nodes.filter((p) => branch.has(p.n.key) || (p.par && branch.has(p.par)))
+    distance = fitChartWidth(viewport, target, direction, distance, visibleBranch)
+  }
+  engine.flyTo(target, distance, direction)
 }
 
 export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, workspace }: Props) {
@@ -870,7 +885,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   const where = useMemo(() => whereOf(sel), [sel.city, sel.office, sel.district, sel.dcuId, sel.meterId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const [ghostSide, setGhostSide] = useState<GhostSide>(null)
-  const infoSide = ghostSide === 'left' ? 'right' : 'left'
+  const infoSide = sel.meterId || ghostSide === 'left' ? 'right' : 'left'
 
   // 兩個視角共用節點位置和場景，切換視角只更新相機及背景層的對比。
   const issueIndex = useMemo(() => opt.issueOnly ? indexIssues(sel.district ? sel.city : null, sel.district) : null,
@@ -910,7 +925,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
     const pk = L.path.map((x) => x.key).join('/') + (opt.issueOnly ? `:${opt.issues.offline}/${opt.issues.inbound}` : '')
     const moved = pk !== lastPathKey.current || view !== lastView.current
     lastPathKey.current = pk; lastView.current = view
-    if (moved) recenter(e, L, view)
+    if (moved && wrapRef.current) recenter(e, wrapRef.current, L, view)
   }, [L, view, opt.issueOnly, opt.issues])
 
   useEffect(() => { eng.current?.setView(view) }, [view])
@@ -937,7 +952,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   const pagers = L.pagers.length > 0 && (
     <div className="cone-pagers flex flex-col items-end gap-1.5">
       {L.pagers.map((pg) => (
-        <div key={pg.level} className="cone-plain flex items-center gap-2.5 h-12 px-3 text-[18px]">
+        <div key={pg.level} className="cone-plain flex items-center gap-2.5 h-12 px-3">
           <span className="truncate max-w-[220px]" style={{ color: CC.sub }}>{pg.title}</span>
           <button aria-label={`${pg.title}上一頁`} disabled={pg.page <= 0} className="disabled:opacity-30" onClick={() => setPages((s) => ({ ...s, [pg.level]: { parent: pg.parent, page: pg.page - 1 } }))}><ChevronLeft size={20} /></button>
           <span className="cc-num"><b>{pg.page + 1}</b>/{pg.pages}</span>
@@ -971,33 +986,32 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
           <button key={id} type="button" data-menu-item="" aria-pressed={view === id} onClick={() => { onHover(null); setView(id) }}><Icon size={14} />{name}</button>
         ))}
       </SlidingMenu>}
-      resetCamera={<button type="button" onClick={() => eng.current && recenter(eng.current, L, view)} title="回到預設視角"
+      resetCamera={<button type="button" onClick={() => eng.current && wrapRef.current && recenter(eng.current, wrapRef.current, L, view)} title="回到預設視角"
         aria-label="回到預設視角" className="cone-tool"><Crosshair size={15} /></button>}>
       <style>{LABEL_CSS}</style>
-      <div ref={wrapRef} className="absolute inset-0" />
+      <div ref={wrapRef} className="ops-chart-viewport absolute inset-0" />
 
       {(sel.district || pagers || (pathDcu && !opt.issueOnly)) && (
-        <div className="cone-side-info" data-side={infoSide}>
+        <OpsSideInfo side={infoSide} summary={workspace.scopeSummary}>
           {workspace.pinMap && workspace.cornerMap && <div className="cone-side-map" aria-label="縣市 DCU 連線率">{workspace.cornerMap}</div>}
           {where && (
             <div className="cone-where" aria-live="polite">
               {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
               {where.pre && <div className="cone-where-trail">{where.pre}</div>}
               <h2 className={`cone-where-title${sel.dcuId ? ' cc-num' : ''}`}>
-                {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && '・'}{t}</span>)}
+                {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && !sel.meterId && '・'}{t}</span>)}
               </h2>
             </div>
           )}
           {sel.district && (
-            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-9 px-2.5 flex items-center gap-1.5 text-[14px]"
+            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-9 px-2.5 flex items-center gap-1.5"
               style={{ color: CC.text }}>
               行政區：{sel.district}<X size={13} />
             </button>
           )}
           {pagers}
-          {pathDcu && !opt.issueOnly && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full text-[14px]" />}
-          {workspace.scopeSummary && <div className="cone-side-summary cone-plain">{workspace.scopeSummary}</div>}
-        </div>
+          {pathDcu && !opt.issueOnly && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full" />}
+        </OpsSideInfo>
       )}
 
       {opt.issueOnly && (
@@ -1040,20 +1054,23 @@ export function whereOf(sel: Selection) {
   return { trail: big.length ? [sel.city] : [], pre: '', title: big.length ? big.join('・') : sel.city }
 }
 
-export function CrossCard({ dcuId, onPick, className = 'cone-plain absolute left-3 bottom-3 w-[360px] text-[12px]' }: { dcuId: string; onPick: (p: Partial<Selection>) => void; className?: string }) {
+export function CrossCard({ dcuId, onPick, className = 'cone-plain absolute left-3 bottom-3 w-[360px]' }: { dcuId: string; onPick: (p: Partial<Selection>) => void; className?: string }) {
   const peers = useMemo(() => crossOf(dcuId), [dcuId])
   const out = peers.reduce((a, p) => a + p.out, 0), inn = peers.reduce((a, p) => a + p.in, 0)
   return (
     <div className={className} style={{ color: CC.text }}>
-      <div className="flex items-center gap-2 px-3 h-9 border-b font-bold whitespace-nowrap" style={{ borderColor: CC.line }}>
-        <i className="w-1 h-3.5 rounded-sm" style={{ background: CROSS }} />跨台連線・{dcuId}
-        <span className="ml-auto font-normal text-[13px] whitespace-nowrap" style={{ color: CC.sub }}>
-          <b style={{ color: CROSS }}>↗</b> 連入它台 <b className="cc-num">{out}</b>　<b style={{ color: CROSS }}>↙</b> 它台連入 <b className="cc-num">{inn}</b>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 min-h-9 border-b" style={{ borderColor: CC.line }}>
+        <span className="ops-sec-title inline-flex items-center gap-2 whitespace-nowrap">
+          <i className="w-1 h-3.5 rounded-sm" style={{ background: CROSS }} />跨台連線・{dcuId}
+        </span>
+        <span className="ml-auto flex flex-wrap gap-x-2 ops-type-detail" style={{ color: CC.sub }}>
+          <span className="whitespace-nowrap"><b style={{ color: CROSS }}>↗</b> 連入它台 <b className="cc-num">{out}</b></span>
+          <span className="whitespace-nowrap"><b style={{ color: CROSS }}>↙</b> 它台連入 <b className="cc-num">{inn}</b></span>
         </span>
       </div>
       {peers.length === 0 ? <div className="px-3 py-3 text-center" style={{ color: CC.sub }}>無歸屬錯誤電表</div> : (
         <div className="cc-scroll max-h-[260px] overflow-y-auto py-1">
-          <div className="grid grid-cols-[1fr_76px_76px] px-3 h-6 items-center text-[13px]" style={{ color: CC.sub }}>
+          <div className="cone-cross-row px-3 h-6 items-center ops-type-detail" style={{ color: CC.sub }}>
             <span>對方 DCU</span><span className="text-right">連入它台</span><span className="text-right">它台連入</span>
           </div>
           {peers.map((p) => {
@@ -1061,8 +1078,8 @@ export function CrossCard({ dcuId, onPick, className = 'cone-plain absolute left
             return (
               <div key={p.peer}>
                 <button disabled={!d} onClick={() => d && onPick(dcuNode(d).pick)} title={d ? `前往 ${p.peer}（${d.city}${d.district}）` : '不在目前篩選範圍'}
-                  className="w-full grid grid-cols-[1fr_76px_76px] items-center px-3 h-7 text-left hover:bg-violet-50 disabled:opacity-50">
-                  <span className="truncate whitespace-nowrap font-semibold">{p.peer}<span className="ml-1.5 text-[13px] font-normal" style={{ color: CC.sub }}>{d ? d.district : '範圍外'}</span></span>
+                  className="cone-cross-row w-full items-center px-3 h-7 text-left hover:bg-violet-50 disabled:opacity-50">
+                  <span className="truncate whitespace-nowrap font-semibold">{p.peer}<span className="ml-1.5 ops-type-detail font-normal" style={{ color: CC.sub }}>{d ? d.district : '範圍外'}</span></span>
                   <span className="cc-num text-right">{p.out || '–'}</span>
                   <span className="cc-num text-right">{p.in || '–'}</span>
                 </button>
@@ -1070,7 +1087,7 @@ export function CrossCard({ dcuId, onPick, className = 'cone-plain absolute left
                 {p.meters.map((m) => (
                   <button key={m.id} disabled={!self} onClick={() => self && onPick({ ...dcuNode(self).pick, meterId: m.id })}
                     title={m.dir === 'out' ? `白名單屬本台 ${dcuId}，實際連到 ${p.peer}` : `白名單屬 ${p.peer}，實際連到本台 ${dcuId}`}
-                    className="w-full flex items-center gap-2 pl-6 pr-3 h-6 text-left text-[13px] hover:bg-violet-50">
+                    className="w-full flex flex-wrap items-center gap-x-2 pl-6 pr-3 min-h-6 text-left hover:bg-violet-50">
                     <b style={{ color: CROSS }}>{m.dir === 'out' ? '↗' : '↙'}</b>
                     <span className="cc-num">{m.id}</span>
                     <span className="ml-auto whitespace-nowrap" style={{ color: CC.sub }}>
@@ -1194,17 +1211,17 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
         {/* 讀數 */}
         <div className="absolute left-0 right-0 text-center leading-tight pointer-events-none" style={{ bottom: 16 }}>
           {cur ? <>
-            <div className="text-[12.5px]" style={{ color: CC.sub }}>{dcu.key}・第 <span className="cc-num">{si + 1}/{n}</span> 具</div>
-            <div className="cc-num text-[21px] font-bold mt-1" style={{ color: '#1d4ed8' }}>{cur.key}</div>
-            <div className="text-[13.5px] mt-1 whitespace-nowrap" style={{ color: cur?.health === 'none' ? CC.sub : col }}>
+            <div className="ops-type-detail" style={{ color: CC.sub }}>{dcu.key}・第 <span className="cc-num">{si + 1}/{n}</span> 具</div>
+            <div className="cone-dial-title cc-num font-bold mt-1" style={{ color: '#1d4ed8' }}>{cur.key}</div>
+            <div className="ops-type-body mt-1 whitespace-nowrap" style={{ color: cur?.health === 'none' ? CC.sub : col }}>
               {cur.sub}{cur.cross && <b className="ml-1" style={{ color: CROSS }}>{cur.cross.dir === 'out' ? '↗連入它台' : '↙它台連入'}</b>}
             </div>
           </> : <>
-            <div className="text-[12.5px]" style={{ color: CC.sub }}>{dcu.key}・共 <span className="cc-num">{n}</span> 具</div>
-            <div className="text-[19px] font-bold mt-1" style={{ color: '#1d4ed8' }}>轉動選電表</div>
-            <div className="text-[13.5px] mt-1 whitespace-nowrap" style={{ color: CC.sub }}>點刻度直接進入該電表</div>
+            <div className="ops-type-detail" style={{ color: CC.sub }}>{dcu.key}・共 <span className="cc-num">{n}</span> 具</div>
+            <div className="cone-dial-title font-bold mt-1" style={{ color: '#1d4ed8' }}>轉動選電表</div>
+            <div className="ops-type-body mt-1 whitespace-nowrap" style={{ color: CC.sub }}>點刻度直接進入該電表</div>
           </>}
-          <div className="text-[11px] mt-1.5" style={{ color: CC.sub }}>長按 ← → 連續切換，也可滾輪轉動</div>
+          <div className="ops-type-detail mt-1.5" style={{ color: CC.sub }}>長按 ← → 連續切換，也可滾輪轉動</div>
         </div>
         {([-1, 1] as const).map((direction) => {
           const prev = direction === -1
@@ -1341,15 +1358,15 @@ function ConeHelp() {
 }
 
 const LABEL_CSS = `
-.oc-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2329; font-size: 16px;
+.oc-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2329; font-size: var(--ops-type-body);
   padding: 2px 4px; border-radius: 3px; background: #f7f2f3; }
 .oc-label b { display: block; font-weight: 600; }
-.oc-label i { display: block; font-style: normal; font-size: .86em; font-family: Rubik, 'Noto Sans TC', sans-serif; }
-.oc-label i.oc-bad { font-size: 1.2em; font-weight: 700; } /* 斷線／異常：紅字再大一級 */
-.oc-sm { font-size: 15px; margin-top: -22px; } /* 電表標籤離圓點遠一點、往上抓 */
+.oc-label i { display: block; font-style: normal; font-size: var(--ops-type-detail); font-family: Rubik, 'Noto Sans TC', sans-serif; }
+.oc-label i.oc-bad { font-size: var(--ops-type-section); font-weight: 700; }
+.oc-sm { font-size: var(--ops-type-detail); margin-top: -22px; } /* 電表標籤離圓點遠一點、往上抓 */
 .oc-path b { font-weight: 700; color: #1d4ed8; }
 .oc-focus { background: #edf4ff; box-shadow: 0 0 0 1px #b9d0ff; }
-.oc-focus b { font-weight: 700; color: #1d4ed8; font-size: 17px; }
+.oc-focus b { font-weight: 700; color: #1d4ed8; font-size: var(--ops-type-section); }
 `
 
 /* =====================================================================

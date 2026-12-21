@@ -9,7 +9,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, Crosshair, Minus, Orbi
 import { dcuById } from '@/data/dcuFleet'
 import { officeLabel, officesOfCity, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS, STATUS_TEXT } from './ccTheme'
-import { OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
+import { OpsSideInfo, OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
 import { childrenOf, CrossCard, dcuNode, DEFAULT_CONE, dialMid, MeterDial, pathOf, type ConeDial, type ConeOpt, type TN } from './OpsCone3D'
 import { TIER_LABEL } from './OpsTree'
@@ -158,7 +158,6 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
   // ---- 繪製 ----
   const { w: W, h: H } = size
   const side = !!sel.city
-  const shift = side ? Math.min(220, W * 0.12) : 0
   useEffect(() => { setZoom({ k: 1, px: 0, py: 0 }) }, [center.key]) // 換層時還原大小
   // 放大縮小：f＝倍數（0＝還原）；有游標位置時，游標下的那一點保持不動
   zoomAt.current = (f, cx, cy) => setZoom((z) => {
@@ -166,12 +165,14 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
     const k = clamp(z.k * f, 0.6, 4)
     if (k === 1 || cx === undefined || cy === undefined || !svgRef.current) return k <= 1 ? { k, px: 0, py: 0 } : { ...z, k }
     const r = svgRef.current.getBoundingClientRect()
-    const ox = (cx - r.left - W / 2) / z.k + shift + z.px, oy = (cy - r.top - H / 2) / z.k + z.py // 游標下的圖表座標
-    const px = ox - shift - (cx - r.left - W / 2) / k, py = oy - (cy - r.top - H / 2) / k
+    const ox = (cx - r.left - W / 2) / z.k + z.px, oy = (cy - r.top - H / 2) / z.k + z.py // 游標下的圖表座標
+    const px = ox - (cx - r.left - W / 2) / k, py = oy - (cy - r.top - H / 2) / k
     return k <= 1 ? { k, px: 0, py: 0 } : { k, px, py }
   })
   const hasDial = center.kind === 'dcu' // 電表層下方有轉盤：中心點位置跟其他層一樣，只把圖縮小讓出轉盤
-  const R = Math.max(80, Math.min((W - shift * 2) * 0.3, H * (hasDial ? 0.25 : 0.38))), R0 = R * 0.07
+  const R = side ? Math.min(W * 0.3, Math.max(80, H * (hasDial ? 0.25 : 0.38)))
+    : Math.max(80, Math.min(W * 0.3, H * 0.38))
+  const R0 = R * 0.07
   const t = view.tilt, sy = lerp(1, FLAT, t), gy = 40 * t, HMAX = R * 0.45 * t, spin = view.rot * Math.PI / 180
   const P = (a: number, r: number, z = 0): [number, number] => [Math.sin(a) * r, -Math.cos(a) * r * sy - z]
   const poly = (pts: [number, number][]) => 'M' + pts.map((p) => `${p[0].toFixed(1)} ${p[1].toFixed(1)}`).join('L') + 'Z'
@@ -337,14 +338,14 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
       </SlidingMenu>}
       resetCamera={<>
         <button type="button" className="cone-tool" title="縮小（-）" aria-label="縮小" disabled={zoom.k <= 0.6} onClick={() => zoomAt.current(1 / 1.25)}><Minus size={15} /></button>
-        <button type="button" className="cone-tool cc-num" title="還原大小（0）" aria-label="還原大小" onClick={() => zoomAt.current(0)} style={{ minWidth: 44, fontSize: 12 }}>{Math.round(zoom.k * 100)}%</button>
+        <button type="button" className="cone-tool cc-num" title="還原大小（0）" aria-label="還原大小" onClick={() => zoomAt.current(0)} style={{ minWidth: 44 }}>{Math.round(zoom.k * 100)}%</button>
         <button type="button" className="cone-tool" title="放大（+）" aria-label="放大" disabled={zoom.k >= 4} onClick={() => zoomAt.current(1.25)}><Plus size={15} /></button>
         <button type="button" className="cone-tool" title="轉回正面、還原大小" aria-label="轉回正面"
           onClick={() => { anim.current.vel = 0; setView((v) => ({ ...v, rot: 0 })); zoomAt.current(0) }}><Crosshair size={15} /></button>
       </>}>
       <style>{CSS}</style>
-      <div ref={boxRef} className="absolute inset-0">
-        <svg ref={svgRef} className="rt-svg" width={W} height={H} viewBox={`${shift + zoom.px - W / 2 / zoom.k} ${zoom.py - H / 2 / zoom.k} ${W / zoom.k} ${H / zoom.k}`}
+      <div ref={boxRef} className="ops-chart-viewport absolute inset-0">
+        <svg ref={svgRef} className="rt-svg" width={W} height={H} viewBox={`${zoom.px - W / 2 / zoom.k} ${zoom.py - H / 2 / zoom.k} ${W / zoom.k} ${H / zoom.k}`}
           onPointerDown={onDown} role="img" aria-label={`${nameOf(center)} 的${LEVEL[rows[0]?.kind ?? 'city']}放射拼布圖`}>
           <g transform={`translate(0 ${gy})`}>
             {[0.4, 0.7, 1].map((k) => { const r = R0 + (R - R0) * k; return <ellipse key={k} rx={r} ry={r * sy} fill="none" stroke="#e3d8db" strokeDasharray="2 5" /> })}
@@ -364,25 +365,25 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
 
       </div>
       {side && (
-        <div className="cone-side-info" data-side="right">
+        <OpsSideInfo side="right" summary={workspace.scopeSummary}>
           {workspace.pinMap && workspace.cornerMap && <div className="cone-side-map" aria-label="縣市 DCU 連線率">{workspace.cornerMap}</div>}
           {where && (
             <div className="cone-where" aria-live="polite">
               {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
               {where.pre && <div className="cone-where-trail">{where.pre}</div>}
               <h2 className={`cone-where-title${sel.dcuId ? ' cc-num' : ''}`}>
-                {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && '・'}{t}</span>)}
+                {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && !sel.meterId && '・'}{t}</span>)}
               </h2>
             </div>
           )}
           {sel.district && (
-            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-9 px-2.5 flex items-center gap-1.5 text-[14px]" style={{ color: CC.text }}>
+            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-9 px-2.5 flex items-center gap-1.5" style={{ color: CC.text }}>
               行政區：{sel.district}<X size={13} />
             </button>
           )}
           {pages > 1 && (
             <div className="cone-pagers flex flex-col items-end gap-1.5">
-              <div className="cone-plain flex items-center gap-2.5 h-12 px-3 text-[18px]">
+              <div className="cone-plain flex items-center gap-2.5 h-12 px-3">
                 <span className="truncate max-w-[220px]" style={{ color: CC.sub }}>{nameOf(center)} 的{LEVEL[rows[0]?.kind ?? 'dcu']}</span>
                 <button aria-label="上一頁" disabled={page <= 0} className="disabled:opacity-30" onClick={() => setPage(page - 1)}><ChevronLeft size={20} /></button>
                 <span className="cc-num"><b>{page + 1}</b>/{pages}</span>
@@ -400,9 +401,8 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
               )}
             </div>
           )}
-          {pathDcu && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full text-[14px]" />}
-          {workspace.scopeSummary && <div className="cone-side-summary cone-plain">{workspace.scopeSummary}</div>}
-        </div>
+          {pathDcu && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full" />}
+        </OpsSideInfo>
       )}
       <div className="rt-legend">
         <span><i style={{ background: RADIAL_COLORS.normal }} />≥ 97%</span>
@@ -432,15 +432,15 @@ const CSS = `
 .rt-ghost-link { animation: rt-dash 1.2s linear infinite; }
 @keyframes rt-dash { to { stroke-dashoffset: -22; } }
 @media (prefers-reduced-motion: reduce) { .rt-ghost-link { animation: none; } }
-.rt-filter-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: 13px; color: var(--cc-sub); }
+.rt-filter-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; font-size: var(--ops-type-body); color: var(--cc-sub); }
 .rt-filter-foot b { color: var(--cc-text); }
 .rt-filter-foot button { color: var(--cc-accent); }
 .rt-center:hover { filter: brightness(1.15); }
 .rt-muted { color: var(--cc-sub); }
-.rt-legend { position: absolute; left: 12px; bottom: 112px; z-index: 4; max-width: 520px; align-items: center; column-gap: 14px; row-gap: 4px; display: flex; flex-wrap: wrap; gap: 14px; font-size: 14px; color: var(--cc-sub); }
+.rt-legend { position: absolute; left: 12px; bottom: 112px; z-index: 4; max-width: 520px; align-items: center; column-gap: 14px; row-gap: 4px; display: flex; flex-wrap: wrap; gap: 14px; font-size: var(--ops-type-detail); color: var(--cc-sub); }
 .rt-legend i { display: inline-block; width: 12px; height: 9px; margin-right: 5px; vertical-align: -1px; }
-.rt-tip { position: fixed; z-index: 50; pointer-events: none; display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border-radius: 8px; background: #1f2329; color: #fff; font-size: 14px; max-width: 280px; }
-.rt-tip b { font-size: 15px; }
+.rt-tip { position: fixed; z-index: 50; pointer-events: none; display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border-radius: 8px; background: #1f2329; color: #fff; font-size: var(--ops-type-body); max-width: 280px; }
+.rt-tip b { font-size: var(--ops-type-section); }
 `
 
 /** 篩選：顯示全部（依連線分級）或只看問題（斷線、它台連入）。跟 1.0 共用條件 */

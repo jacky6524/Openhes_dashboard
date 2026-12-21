@@ -5,8 +5,8 @@
  *     其他層＝焦點節點在中央，子節點（圓柱）散在四周，各自再帶一小撮孫節點
  *   - 點節點：鏡頭飛進去、其他節點淡出 → 該節點變成新場景的中心，下一層由中心炸開
  *   - 往上（麵包屑、再點一次中心）：舊場景縮回中心，上一層在原位淡入、鏡頭拉遠
- *   - 3D／2D：3D＝立體雲狀，2D＝同一批節點壓平成放射狀，由正上方看
- *   - 電表層：DCU 在中央、電表排成一圈；選到電表時鎖住拖曳，用底部轉盤轉動那一圈
+ *   - 探索／俯視共用同一場景，垂直拖曳時相機與節點高度一起平順過渡。
+ *   - 電表層：DCU 在中央、電表排成一圈；選到電表時也可用底部轉盤切換。
  *   - 紅色數字徽章＝底下斷線數；滑過顯示資訊卡；右下圖例可點分級篩選
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -20,9 +20,10 @@ import { countiesGeoAll, type GeoFeature } from '@/data/geo/geo'
 import { dcuStat } from '@/data/dcuMetrics'
 import { officesOfCity, type Health, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS } from './ccTheme'
-import { OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
+import { OpsSideInfo, OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
 import { createOutwardLabelLayout } from './outwardLabels'
+import { fitChartWidth } from './fitChartWidth'
 import { childrenOf, CrossCard, dcuNode, discTex, MeterDial, pathOf, whereOf, type ConeDial, type TN } from './OpsCone3D'
 import type { HoverInfo } from './types'
 
@@ -68,10 +69,10 @@ interface DScene {
   floor: number[] | null
   /** 全台層的立體縣市地圖（有值時取代同心圓） */
   map: CountyBlock[] | null
-  target: THREE.Vector3; dist: number; dir: THREE.Vector3
+  target: THREE.Vector3; dist: number; topDist: number; dir: THREE.Vector3
   dial: ConeDial | null
-  /** 電表焦點：鎖住拖曳 */
-  locked: boolean; flat: boolean
+  /** 電表焦點：保留環形旋轉與視角切換。 */
+  locked: boolean
 }
 
 const TOP_DIR = new THREE.Vector3(0, 1, 0.001).normalize()
@@ -154,8 +155,7 @@ function countyFeatures() {
   return COUNTIES
 }
 
-function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolean>): DScene {
-  const flat = dim === '2d'
+function layoutDrill(sel: Selection, tiers: Record<Health, boolean>): DScene {
   const path = pathOf(sel)
   const F = path[path.length - 1]
   const C = F.kind === 'meter' ? path[path.length - 2] : F
@@ -173,10 +173,10 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
       const on = !!c && shown(c)
       const h = on ? MAP_BASE + MAP_SPAN * ((c!.bad ?? 0) / maxBad) : MAP_BASE * 0.5
       map.push({ key: on ? c!.key : null, shapes: f.shapes, rings: f.rings, h, color: on ? RADIAL_COLORS[c!.health] : '#d5dbe2' })
-      if (on) nodes.push({ n: c!, p: new THREE.Vector3(f.center.x, flat ? 0 : h, f.center.y), r: 3, role: 'child', label: true, anchor: true })
+      if (on) nodes.push({ n: c!, p: new THREE.Vector3(f.center.x, h, f.center.y), r: 3, role: 'child', label: true, anchor: true })
     }
-    return { key: 'root', center: C, nodes, links, floor: null, map, target: new THREE.Vector3(0, 0, 0), dist: MAP_H * (flat ? 2.3 : 2.05),
-      dir: flat ? TOP_DIR : new THREE.Vector3(0, 0.9, 1).normalize(), dial: null, locked: false, flat }
+    return { key: 'root', center: C, nodes, links, floor: null, map, target: new THREE.Vector3(0, 0, 0), dist: MAP_H * 2.05,
+      topDist: MAP_H * 2.3, dir: new THREE.Vector3(0, 0.9, 1).normalize(), dial: null, locked: false }
   }
 
   // 區處：DCU 多時先分行政區；選了行政區時，中心換成該行政區
@@ -198,7 +198,7 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
     const si = F.kind === 'meter' ? kids.findIndex((k) => k.key === F.key) : -1
     const R = Math.max(26, (n * 7.2) / (2 * Math.PI))
     const off = si >= 0 ? si : (n - 1) / 2
-    const y = flat ? 0 : -12
+    const y = -12
     const pos = new Map<string, THREE.Vector3>()
     kids.forEach((c, j) => {
       const a = ((j - off) / n) * Math.PI * 2
@@ -217,17 +217,18 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
         const d = dcuById.get(c.cross.peer); if (!d) return
         const q = side++, sgn = q % 2 ? -1 : 1, a = sgn * (Math.PI / 2 + Math.floor(q / 2) * 0.35), rr = R + 24
         peers.add(d.id)
-        nodes.push({ n: dcuNode(d), p: new THREE.Vector3(Math.sin(a) * rr, flat ? 0 : -4, Math.cos(a) * rr), r: 2.2, role: 'peer', label: true })
+        nodes.push({ n: dcuNode(d), p: new THREE.Vector3(Math.sin(a) * rr, -4, Math.cos(a) * rr), r: 2.2, role: 'peer', label: true })
       }
       links.push({ a: c.key, b: c.cross.peer, kind: c.cross.dir === 'out' ? 'actual' : 'owner', alarm: false })
     })
     const fp = si >= 0 ? pos.get(kids[si].key)! : null
+    const dist = fp ? 80 : Math.max(120, R * 3.4)
     return {
       key: C.key, center: C, nodes, links, floor: null, map: null,
       target: fp ? fp.clone() : new THREE.Vector3(0, y / 2, 0),
-      dist: fp ? 80 : Math.max(120, R * 3.4),
-      dir: flat ? TOP_DIR : fp ? new THREE.Vector3(0, 0.42, 1).normalize() : new THREE.Vector3(0, 0.8, 1).normalize(),
-      dial: si >= 0 ? { items: kids, si, dcu: C } : null, locked: si >= 0, flat,
+      dist, topDist: dist,
+      dir: fp ? new THREE.Vector3(0, 0.42, 1).normalize() : new THREE.Vector3(0, 0.8, 1).normalize(),
+      dial: si >= 0 ? { items: kids, si, dcu: C } : null, locked: si >= 0,
     }
   }
 
@@ -254,8 +255,8 @@ function layoutDrill(sel: Selection, dim: DrillDim, tiers: Record<Health, boolea
   })
   // 孫節點最遠到 R1＋22：整團都要入鏡
   const ext = R1 + 30
-  return { key: center.key, center, nodes, links, floor: null, map: null, target: new THREE.Vector3(0, 0, 0), dist: ext * (flat ? 3.4 : 3.3),
-    dir: flat ? TOP_DIR : new THREE.Vector3(0, 0.85, 1).normalize(), dial: null, locked: false, flat }
+  return { key: center.key, center, nodes, links, floor: null, map: null, target: new THREE.Vector3(0, 0, 0), dist: ext * 3.3,
+    topDist: ext * 3.4, dir: new THREE.Vector3(0, 0.85, 1).normalize(), dial: null, locked: false }
 }
 
 /** 往上一層：區處若是該縣市唯一的區處，直接回全台（否則會被自動帶回同一個區處） */
@@ -369,7 +370,7 @@ interface Built {
   S: DScene; group: THREE.Group; offset: THREE.Vector3; items: Map<string, Item>
   mats: THREE.Material[]; labels: CSS2DObject[]
   /** 回傳 true＝還在動 */
-  step: (now: number) => boolean
+  step: (now: number, flatness: number) => boolean
   fade: (now: number, to: number, dur: number, keep?: string) => void
   collapse: (now: number, dur: number) => void
   hot: (key: string | null) => void
@@ -504,7 +505,7 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
     const fill = (ls: DLink[], g: THREE.BufferGeometry) => {
       const arr = (g.attributes.position as THREE.BufferAttribute).array as Float32Array
       ls.forEach((l, i) => {
-        const a = items.get(l.a)?.cur, b = items.get(l.b)?.cur
+        const a = items.get(l.a)?.obj.position, b = items.get(l.b)?.obj.position
         if (!a || !b) return
         arr.set([a.x, a.y, a.z, b.x, b.y, b.z], i * 6)
       })
@@ -522,25 +523,20 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
   let hotKey: string | null = null
   const moving = enter === 'burst' || enter === 'morph'
 
-  const apply = (it: Item, alpha: number) => {
+  const apply = (it: Item, alpha: number, flatness: number) => {
     const sc = it.d.r * (it.d.n.key === hotKey ? 1.25 : 1)
-    it.obj.position.copy(it.cur)
+    const pos = it.obj.position.copy(it.cur)
+    pos.y *= 1 - flatness
     it.obj.scale.setScalar(sc * it.scale)
     it.mats.forEach((m, i) => { m.opacity = it.base[i] * alpha })
     it.obj.visible = alpha > 0.01
     it.alpha = alpha
-    it.label?.position.copy(it.cur)
+    it.label?.position.copy(pos)
     // 徽章保留在節點旁，名稱則依相機投影放到分支外側。
-    if (S.flat) {
-      const tz = it.cur.z - it.d.r * 1.05
-      it.badge?.position.set(it.cur.x, it.cur.y, tz + it.d.r * 0.3)
-    } else {
-      const topY = it.cur.y + it.d.r * it.top
-      it.badge?.position.set(it.cur.x, topY, it.cur.z)
-    }
+    it.badge?.position.set(pos.x, pos.y + it.d.r * it.top * (1 - flatness), pos.z - it.d.r * 0.75 * flatness)
   }
 
-  const step = (now: number) => {
+  const step = (now: number, flatness: number) => {
     if (t0 < 0) t0 = now
     let busy = false
     // 場景淡入淡出
@@ -564,7 +560,7 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
         ;it.scale = it.born ? 0.1 + 0.9 * e : 1
       }
       const keepIt = fadeA.keep === it.d.n.key
-      apply(it, keepIt ? 1 : sceneA * (collapseAt ? 1 - ck : 1))
+      apply(it, keepIt ? 1 : sceneA * (collapseAt ? 1 - ck : 1), flatness)
       if (it.label) it.label.element.style.visibility = it.scale < 0.7 ? 'hidden' : 'visible'
     }
     // 立體地圖：進場時從地面長高，淡入淡出跟著場景
@@ -618,14 +614,22 @@ function disposeBuilt(b: Built) {
  * 引擎
  * ===================================================================== */
 interface Engine {
-  handlers: { pick: (d: DN) => void; hover: (h: HoverInfo | null) => void }
+  handlers: { pick: (d: DN) => void; hover: (h: HoverInfo | null) => void; changeView: (dim: DrillDim) => void }
   setScene: (S: DScene) => void
+  setView: (dim: DrillDim) => void
   setHot: (key: string | null) => void
   recenter: () => void
   destroy: () => void
 }
 
-function createEngine(host: HTMLDivElement): Engine {
+interface CameraFrame {
+  target: THREE.Vector3
+  direction: THREE.Vector3
+  distance: number
+  flatness: number
+}
+
+function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
   renderer.setClearColor(0x000000, 0)
@@ -647,9 +651,12 @@ function createEngine(host: HTMLDivElement): Engine {
   let cur: Built | null = null
   const outgoing: Built[] = []
   let pending: { S: DScene; offset: THREE.Vector3; at: number } | null = null
-  let tween: { t0: number; dur: number; fromT: THREE.Vector3; toT: THREE.Vector3; fromP: THREE.Vector3; toP: THREE.Vector3 } | null = null
+  let tween: { t0: number; dur: number; move: (progress: number) => void } | null = null
+  let view = initialDim
+  let flatness = view === '2d' ? 1 : 0
   let hover: string | null = null, ext: string | null = null
   const resolution = new THREE.Vector2()
+  const UP = new THREE.Vector3(0, 1, 0)
 
   const resize = () => {
     const w = host.clientWidth || 1, h = host.clientHeight || 1
@@ -659,25 +666,50 @@ function createEngine(host: HTMLDivElement): Engine {
   }
   const ro = new ResizeObserver(resize); ro.observe(host); resize()
 
-  const flyTo = (target: THREE.Vector3, pos: THREE.Vector3, dur: number) => {
-    tween = { t0: performance.now(), dur, fromT: controls.target.clone(), toT: target, fromP: camera.position.clone(), toP: pos }
+  const flyTo = (target: THREE.Vector3, pos: THREE.Vector3, dur: number, toFlatness = flatness) => {
+    const fromTarget = controls.target.clone(), fromPosition = camera.position.clone(), fromFlatness = flatness
+    tween = { t0: performance.now(), dur, move: (progress) => {
+      controls.target.lerpVectors(fromTarget, target, progress)
+      camera.position.lerpVectors(fromPosition, pos, progress)
+      flatness = THREE.MathUtils.lerp(fromFlatness, toFlatness, progress)
+    } }
   }
-  // 地圖與排行固定在畫面上時，左右兩側都有面板：鏡頭拉遠一點，讓主體縮小、留在中間的空白處，不被兩側擋掉
-  const ws = host.closest('.cone-workspace')
-  const sideRoom = () => {
-    if (!ws?.hasAttribute('data-map-docked')) return 1
-    const w = host.clientWidth || 1, free = Math.max(0.35, (w - 2 * 376) / w)
-    return Math.min(1.45, Math.max(1, 0.75 / free))
+  const currentFrame = (): CameraFrame => {
+    const offset = camera.position.clone().sub(controls.target)
+    return { target: controls.target.clone(), direction: offset.clone().normalize(), distance: offset.length(), flatness }
   }
-  const distOf = (S: DScene) => S.dist * sideRoom()
-  const flyScene = (b: Built, dur = 950) => {
-    const t = b.offset.clone().add(b.S.target)
-    flyTo(t, t.clone().addScaledVector(b.S.dir, distOf(b.S)), dur)
-    controls.enableRotate = !b.S.locked && !b.S.flat
+  const viewFrame = (b: Built, dim: DrillDim, yaw = 0): CameraFrame => {
+    const S = b.S
+    const flat = dim === '2d'
+    const target = S.target.clone()
+    if (flat) target.y = 0
+    const direction = (flat ? TOP_DIR : S.dir).clone().applyAxisAngle(UP, yaw)
+    const nodes = flat ? S.nodes.map(({ p, r }) => ({ p: new THREE.Vector3(p.x, 0, p.z), r })) : S.nodes
+    const distance = fitChartWidth(host, target, direction, flat ? S.topDist : S.dist, nodes)
+    return { target: target.add(b.offset), direction, distance, flatness: flat ? 1 : 0 }
+  }
+  const tiltDirection = new THREE.Vector3()
+  const applyTilt = (from: CameraFrame, to: CameraFrame, progress: number) => {
+    controls.target.lerpVectors(from.target, to.target, progress)
+    tiltDirection.lerpVectors(from.direction, to.direction, progress).normalize()
+    camera.position.copy(controls.target).addScaledVector(tiltDirection, THREE.MathUtils.lerp(from.distance, to.distance, progress))
+    flatness = THREE.MathUtils.lerp(from.flatness, to.flatness, progress)
+  }
+  const easeTilt = (to: CameraFrame, dur: number) => {
+    const from = currentFrame()
+    tween = { t0: performance.now(), dur, move: (progress) => applyTilt(from, to, progress) }
+  }
+  const syncControls = (b: Built) => {
+    controls.enableRotate = !b.S.locked && view === '3d'
     controls.enablePan = !b.S.locked
-    if (b.S.locked) controls.mouseButtons.LEFT = THREE.MOUSE.ROTATE
   }
-  const dockMo = new MutationObserver(() => { if (cur && !tween) flyScene(cur, 500) })
+  const flyScene = (b: Built, dur = 950) => {
+    const frame = viewFrame(b, view)
+    flyTo(frame.target, frame.target.clone().addScaledVector(frame.direction, frame.distance), dur, frame.flatness)
+    syncControls(b)
+  }
+  const ws = host.closest('.cone-workspace')
+  const dockMo = new MutationObserver(() => { if (cur && !tween && !down) flyScene(cur, 500) })
   if (ws) dockMo.observe(ws, { attributes: true, attributeFilter: ['data-map-docked'] })
   const install = (b: Built) => { cur = b; scene.add(b.group); b.hot(hover ?? ext) }
 
@@ -701,7 +733,7 @@ function createEngine(host: HTMLDivElement): Engine {
     let best: Item | null = null, bestS = Infinity
     for (const it of cur.items.values()) {
       if (it.alpha < 0.5) continue
-      v.copy(it.cur).add(cur.offset)
+      v.copy(it.obj.position).add(cur.offset)
       const d = v.distanceTo(camera.position)
       v.project(camera)
       if (v.z > 1) continue
@@ -713,25 +745,65 @@ function createEngine(host: HTMLDivElement): Engine {
     }
     return best
   }
-  let down: { x: number; y: number } | null = null
+  type Tilt = { next: DrillDim; from: CameraFrame; to: CameraFrame; restore: CameraFrame }
+  type MouseDrag = { mode: 'undecided' | 'spin' | 'pan' | 'tilt'; lastX: number; lastY: number; tilt?: Tilt }
+  let down: { id: number; x: number; y: number; dragged: boolean; mouse?: MouseDrag } | null = null
   const el = renderer.domElement
-  // 左右滑動＝繞著中心軸整圈轉（俯視、電表層也可以），放開後帶一點慣性慢慢停下；觸控板兩指左右滑也會轉
-  const UP = new THREE.Vector3(0, 1, 0), spinOff = new THREE.Vector3()
+  el.style.cursor = 'grab'
+  const spinOff = new THREE.Vector3(), panOffset = new THREE.Vector3(), panUp = new THREE.Vector3()
   let spinVel = 0
-  let spinDrag: { x: number; y: number; last: number; on: boolean } | null = null
   const spin = (a: number) => {
     spinOff.copy(camera.position).sub(controls.target).applyAxisAngle(UP, a)
     camera.position.copy(controls.target).add(spinOff)
   }
-  const onMove = (e: PointerEvent) => {
-    if (spinDrag) {
-      const dx = e.clientX - spinDrag.x, dy = e.clientY - spinDrag.y
-      if (!spinDrag.on && Math.hypot(dx, dy) > 6 && Math.abs(dx) > Math.abs(dy)) { spinDrag.on = true; tween = null; el.style.cursor = 'grabbing' }
-      if (spinDrag.on) {
-        const a = -(e.clientX - spinDrag.last) * 0.006
-        spin(a); spinVel = a; spinDrag.last = e.clientX
-        return
+  const viewSettled = () => flatness === (view === '2d' ? 1 : 0)
+  const moveMouse = (drag: MouseDrag, dx: number, dy: number, x: number, y: number) => {
+    if (!cur) return
+    if (drag.mode === 'undecided') {
+      if (Math.hypot(dx, dy) < 9) return
+      const towardNext = view === '3d' ? dy : -dy
+      if (towardNext > 0 && Math.abs(dy) > Math.abs(dx) * 1.45) {
+        const from = currentFrame()
+        const next = view === '3d' ? '2d' : '3d'
+        const yaw = Math.atan2(from.direction.x, from.direction.z)
+        drag.mode = 'tilt'
+        drag.tilt = {
+          next, from, to: viewFrame(cur, next, yaw),
+          restore: viewSettled() ? from : viewFrame(cur, view, yaw),
+        }
+      } else {
+        if (!viewSettled()) return
+        drag.mode = Math.abs(dx) > Math.abs(dy) * 1.2 ? 'spin' : 'pan'
+        if (drag.mode === 'pan' && !controls.enablePan) return
       }
+      tween = null
+    }
+    if (drag.tilt) {
+      const travel = drag.tilt.next === '2d' ? dy : -dy
+      const progress = THREE.MathUtils.clamp((travel - 9) / 128, 0, 1)
+      applyTilt(drag.tilt.from, drag.tilt.to, progress)
+    } else if (drag.mode === 'spin') {
+      const a = -(x - drag.lastX) * 0.006
+      spin(a)
+      spinVel = a
+    } else if (controls.enablePan) {
+      const focal = resolution.y / 2 / Math.tan((camera.fov * Math.PI) / 360)
+      const unitsPerPixel = camera.position.distanceTo(controls.target) / focal
+      panOffset.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar((drag.lastX - x) * unitsPerPixel)
+      panUp.setFromMatrixColumn(camera.matrixWorld, 1).multiplyScalar((y - drag.lastY) * unitsPerPixel)
+      panOffset.add(panUp)
+      controls.target.add(panOffset)
+      camera.position.add(panOffset)
+    }
+    drag.lastX = x
+    drag.lastY = y
+  }
+  const onMove = (e: PointerEvent) => {
+    if (down?.id === e.pointerId) {
+      const dx = e.clientX - down.x, dy = e.clientY - down.y
+      down.dragged ||= Math.hypot(dx, dy) >= 5
+      if (down.mouse) moveMouse(down.mouse, dx, dy, e.clientX, e.clientY)
+      return
     }
     const it = pickAt(e.clientX, e.clientY)
     const k = it ? it.d.n.key : null
@@ -740,28 +812,56 @@ function createEngine(host: HTMLDivElement): Engine {
     eng.handlers.hover(it ? { x: e.clientX, y: e.clientY, title: it.d.n.kind === 'meter' ? it.d.n.key : it.d.n.label, lines: it.d.n.info, color: RADIAL_COLORS[it.d.n.health] } : null)
   }
   const onDown = (e: PointerEvent) => {
-    down = { x: e.clientX, y: e.clientY }
-    spinVel = 0
-    // 探索視角由 OrbitControls 自己轉；旋轉被鎖住的畫面（俯視、電表轉盤）改用左右滑動轉
-    if (e.button === 0 && !controls.enableRotate) spinDrag = { x: e.clientX, y: e.clientY, last: e.clientX, on: false }
-  }
-  const onUp = (e: PointerEvent) => {
-    const spun = spinDrag?.on; spinDrag = null
-    if (spun) { down = null; el.style.cursor = 'grab'; return }
-    if (down && e.button === 0 && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5) {
-      const it = pickAt(e.clientX, e.clientY)
-      if (it) { eng.handlers.hover(null); eng.handlers.pick(it.d) }
+    if (!e.isPrimary) return
+    const direct = e.pointerType === 'mouse' && e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey
+    if (direct) {
+      // 滑鼠左鍵由同一個手勢判定傾斜、旋轉和平移。
+      e.stopImmediatePropagation()
+      el.setPointerCapture(e.pointerId)
     }
-    down = null
+    down = {
+      id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false,
+      mouse: direct ? { mode: 'undecided', lastX: e.clientX, lastY: e.clientY } : undefined,
+    }
+    spinVel = 0
+    el.style.cursor = 'grabbing'
+    eng.handlers.hover(null)
   }
+  const finish = (e: PointerEvent, released: boolean) => {
+    if (down?.id !== e.pointerId) return
+    const tilt = down.mouse?.tilt
+    const dy = e.clientY - down.y
+    const click = released && !down.dragged && e.button === 0 && Math.hypot(e.clientX - down.x, dy) < 5
+    if (down.mouse?.mode !== 'spin' || !released) spinVel = 0
+    down = null
+    el.style.cursor = 'grab'
+    if (tilt && cur) {
+      const travel = tilt.next === '2d' ? dy : -dy
+      if (released && travel >= 64) {
+        view = tilt.next
+        syncControls(cur)
+        easeTilt(tilt.to, 340)
+        eng.handlers.changeView(view)
+      } else {
+        easeTilt(tilt.restore, 260)
+      }
+    } else if (click) {
+      const it = pickAt(e.clientX, e.clientY)
+      if (it) eng.handlers.pick(it.d)
+    }
+  }
+  const onUp = (e: PointerEvent) => finish(e, true)
+  const onCancel = (e: PointerEvent) => finish(e, false)
   const onLeave = () => { hover = null; cur?.hot(ext); eng.handlers.hover(null) }
   const onWheel = (e: WheelEvent) => {
     if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
     e.preventDefault(); e.stopImmediatePropagation()
+    if (down || !viewSettled()) return
     tween = null; spinVel = 0
     spin(-e.deltaX * 0.004)
   }
-  el.addEventListener('pointermove', onMove); el.addEventListener('pointerdown', onDown); el.addEventListener('pointerup', onUp); el.addEventListener('pointerleave', onLeave)
+  el.addEventListener('pointermove', onMove); el.addEventListener('pointerdown', onDown, true); el.addEventListener('pointerup', onUp)
+  el.addEventListener('pointercancel', onCancel); el.addEventListener('lostpointercapture', onCancel); el.addEventListener('pointerleave', onLeave)
   el.addEventListener('wheel', onWheel, { capture: true, passive: false })
 
   let raf = 0
@@ -774,15 +874,14 @@ function createEngine(host: HTMLDivElement): Engine {
       install(buildScene(p.S, p.offset, 'burst', null, null))
       flyScene(cur!, 1000)
     }
-    if (!spinDrag?.on && Math.abs(spinVel) > 1e-4) { spin(spinVel); spinVel *= 0.92 }
+    if (!down && !tween && Math.abs(spinVel) > 1e-4) { spin(spinVel); spinVel *= 0.92 }
     if (tween) {
-      const k = Math.min(1, (now - tween.t0) / tween.dur), e = easeInOut(k)
-      controls.target.lerpVectors(tween.fromT, tween.toT, e)
-      camera.position.lerpVectors(tween.fromP, tween.toP, e)
+      const k = Math.min(1, (now - tween.t0) / tween.dur)
+      tween.move(easeInOut(k))
       if (k >= 1) tween = null
     }
-    cur?.step(now)
-    for (let i = outgoing.length - 1; i >= 0; i--) if (!outgoing[i].step(now)) { disposeBuilt(outgoing[i]); outgoing.splice(i, 1) }
+    cur?.step(now, flatness)
+    for (let i = outgoing.length - 1; i >= 0; i--) if (!outgoing[i].step(now, flatness)) { disposeBuilt(outgoing[i]); outgoing.splice(i, 1) }
     // 霧跟鏡頭距離走：近清遠淡；CSS 標籤跟著淡
     const d = camera.position.distanceTo(controls.target)
     fog.near = d * 1.05; fog.far = d * 2.6
@@ -792,13 +891,13 @@ function createEngine(host: HTMLDivElement): Engine {
       if (!b) continue
       for (const it of b.items.values()) {
         if (!it.label && !it.badge) continue
-        v.copy(it.cur).add(b.offset)
+        v.copy(it.obj.position).add(b.offset)
         const ff = Math.min(1, Math.max(0, (camera.position.distanceTo(v) - fog.near) / (fog.far - fog.near)))
         const o = String(it.alpha * (1 - ff * 0.85))
         if (it.label) {
           const parent = it.d.par ? b.items.get(it.d.par) : undefined
           labelOrigin.copy(b.offset)
-          if (parent) labelOrigin.add(parent.cur)
+          if (parent) labelOrigin.add(parent.obj.position)
           const radiusScale = it.d.n.kind === 'meter' ? 1.04 : it.d.role === 'center' || it.d.role === 'peer' ? 1.45 : 1.2
           placeLabel(it.label, v, it.obj.scale.x * radiusScale, it.d.role === 'center' ? undefined : labelOrigin)
           it.label.element.style.opacity = o
@@ -811,9 +910,11 @@ function createEngine(host: HTMLDivElement): Engine {
   loop()
 
   const eng: Engine = {
-    handlers: { pick: () => {}, hover: () => {} },
+    handlers: { pick: () => {}, hover: () => {}, changeView: () => {} },
     setScene(S) {
       const now = performance.now()
+      if (down) { down = null; el.style.cursor = 'grab' }
+      spinVel = 0
       if (pending) {
         // 還在飛進去的途中又換了：直接在預定位置長出最新的場景
         const p = pending; pending = null
@@ -823,14 +924,17 @@ function createEngine(host: HTMLDivElement): Engine {
       }
       const old = cur
       if (!old) {
-        install(buildScene(S, new THREE.Vector3(), 'still', null, null))
-        const t = S.target.clone()
-        controls.target.copy(t); camera.position.copy(t.clone().addScaledVector(S.dir, distOf(S)))
-        flyScene(cur!, 1)
+        const b = buildScene(S, new THREE.Vector3(), 'still', null, null)
+        install(b)
+        const frame = viewFrame(b, view)
+        controls.target.copy(frame.target)
+        camera.position.copy(frame.target).addScaledVector(frame.direction, frame.distance)
+        flatness = frame.flatness
+        syncControls(b)
         return
       }
       if (old.S.key === S.key) {
-        // 同一層：篩選、3D/2D、換電表 → 節點滑到新位置（同一圈沿圓弧轉）
+        // 同一層：篩選或換電表 → 節點滑到新位置（同一圈沿圓弧轉）
         const prev = new Map([...old.items.entries()].map(([k, it]) => [k, it.cur.clone()]))
         const b = buildScene(S, old.offset, 'morph', prev, null)
         disposeBuilt(old)
@@ -841,7 +945,7 @@ function createEngine(host: HTMLDivElement): Engine {
       const inOld = old.items.get(S.key)
       if (inOld && inOld.d.role !== 'center') {
         // 往下鑽：鏡頭飛向被點的節點，其餘淡出；飛到後由它長出下一層
-        const P = old.offset.clone().add(inOld.cur)
+        const P = old.offset.clone().add(inOld.obj.position)
         old.fade(now, 0, 380, S.key)
         outgoing.push(old); cur = null
         const dir = camera.position.clone().sub(controls.target).normalize()
@@ -854,6 +958,7 @@ function createEngine(host: HTMLDivElement): Engine {
       if (back) {
         // 往上：舊場景縮回中心，上一層在原位淡入，鏡頭拉遠
         const off = old.offset.clone().sub(back.p)
+        off.y += back.p.y * flatness
         old.collapse(now, 450); old.fade(now, 0, 450)
         outgoing.push(old)
         install(buildScene(S, off, 'fadeIn', null, old.S.key))
@@ -865,10 +970,23 @@ function createEngine(host: HTMLDivElement): Engine {
       install(buildScene(S, old.offset.clone(), 'burst', null, null))
       flyScene(cur!, 900)
     },
+    setView(dim) {
+      if (view === dim) return
+      view = dim
+      if (down) { down = null; el.style.cursor = 'grab' }
+      spinVel = 0
+      if (!cur) return
+      const { direction } = currentFrame()
+      syncControls(cur)
+      easeTilt(viewFrame(cur, dim, Math.atan2(direction.x, direction.z)), 560)
+    },
     setHot(key) { ext = key; cur?.hot(hover ?? ext) },
     recenter() { if (cur) flyScene(cur, 700) },
     destroy() {
       cancelAnimationFrame(raf); ro.disconnect(); dockMo.disconnect(); controls.dispose()
+      el.removeEventListener('pointermove', onMove); el.removeEventListener('pointerdown', onDown, true); el.removeEventListener('pointerup', onUp)
+      el.removeEventListener('pointercancel', onCancel); el.removeEventListener('lostpointercapture', onCancel); el.removeEventListener('pointerleave', onLeave)
+      el.removeEventListener('wheel', onWheel, true)
       if (cur) disposeBuilt(cur)
       outgoing.forEach(disposeBuilt)
       renderer.dispose(); host.innerHTML = ''
@@ -883,25 +1001,28 @@ function createEngine(host: HTMLDivElement): Engine {
 export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, workspace }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const eng = useRef<Engine | null>(null)
+  const initialDim = useRef(dim)
   const [tiers, setTiers] = useState(ALL_TIERS)
-  const S = useMemo(() => layoutDrill(sel, dim, tiers), [sel, dim, tiers])
+  const S = useMemo(() => layoutDrill(sel, tiers), [sel, tiers])
   const path = useMemo(() => pathOf(sel), [sel])
 
   useEffect(() => {
-    const e = createEngine(wrapRef.current!)
+    const e = createEngine(wrapRef.current!, initialDim.current)
     eng.current = e
     return () => { e.destroy(); eng.current = null }
   }, [])
-  const cb = useRef({ onPick, onHover, sel }); cb.current = { onPick, onHover, sel }
+  const cb = useRef({ onPick, onHover, onDim, sel }); cb.current = { onPick, onHover, onDim, sel }
   useEffect(() => {
     if (!eng.current) return
     eng.current.handlers = {
       // 點中心（或已選的電表）＝往上一層；其他＝鑽進去
       pick: (d) => cb.current.onPick(d.role === 'center' || d.focus ? upPick(cb.current.sel) : d.n.pick),
       hover: (h) => cb.current.onHover(h),
+      changeView: (dim) => cb.current.onDim(dim),
     }
   }, [])
   useEffect(() => { eng.current?.setScene(S) }, [S])
+  useEffect(() => { eng.current?.setView(dim) }, [dim])
   useEffect(() => { eng.current?.setHot(hoverCity ?? null) }, [hoverCity])
 
   // 電表轉盤：←→／滾輪／按鈕
@@ -968,7 +1089,7 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
 
   return (
     <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs} back={back}
-      help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回。</p><p>左右滑動可整圈旋轉（探索、俯視、電表層都可以），放開後慢慢停下；觸控板兩指左右滑也會轉。</p><p>在探索視角拖曳旋轉、滾輪縮放，或按「俯視」從正上方查看。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
+      help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回。</p><p>按住左鍵，探索往下拖到俯視，俯視往上拖回探索。也可用視角按鈕切換。</p><p>左右拖曳或用觸控板兩指左右滑可旋轉，滾輪可縮放。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
       camera={<SlidingMenu label="立體鑽取視角" className="cone-view-switch">
         <button type="button" data-menu-item="" aria-pressed={dim === '3d'} onClick={() => onDim('3d')}><Orbit size={14} />探索</button>
         <button type="button" data-menu-item="" aria-pressed={dim === '2d'} onClick={() => onDim('2d')}><CircleDot size={14} />俯視</button>
@@ -976,29 +1097,28 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
       resetCamera={<button type="button" onClick={() => eng.current?.recenter()} title="回到預設視角"
         aria-label="回到預設視角" className="cone-tool"><Crosshair size={15} /></button>}>
       <style>{LABEL_CSS}</style>
-      <div ref={wrapRef} className="ops-drill-canvas absolute inset-0" />
+      <div ref={wrapRef} className="ops-drill-canvas ops-chart-viewport absolute inset-0" />
       <Legend tiers={tiers} onTiers={setTiers} root={S.key === 'root'} hasDial={!!dial} />
 
       {/* 旁欄：比照立體樹 1.0 的視窗系統——大標、行政區、跨台連線、指標排成一欄；地圖與排行會自動換到另一側 */}
       {where && (
-        <div className="cone-side-info" data-side="right">
+        <OpsSideInfo side="right" summary={workspace.scopeSummary}>
           {workspace.pinMap && workspace.cornerMap && <div className="cone-side-map" aria-label="縣市 DCU 連線率">{workspace.cornerMap}</div>}
           <div className="cone-where" aria-live="polite">
             {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
             {where.pre && <div className="cone-where-trail">{where.pre}</div>}
             <h2 className={`cone-where-title${sel.dcuId ? ' cc-num' : ''}`}>
-              {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && '・'}{t}</span>)}
+              {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && !sel.meterId && '・'}{t}</span>)}
             </h2>
           </div>
           {sel.district && (
-            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-9 px-2.5 flex items-center gap-1.5 text-[14px]"
+            <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-9 px-2.5 flex items-center gap-1.5"
               style={{ color: CC.text }}>
               行政區：{sel.district}<X size={13} />
             </button>
           )}
-          {pathDcu && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full text-[14px]" />}
-          {workspace.scopeSummary && <div className="cone-side-summary cone-plain">{workspace.scopeSummary}</div>}
-        </div>
+          {pathDcu && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full" />}
+        </OpsSideInfo>
       )}
       {dial && <MeterDial dial={dial} onSpin={spin} onPick={onPick} />}
     </OpsWorkspace>
@@ -1010,7 +1130,7 @@ function Legend({ tiers, onTiers, root, hasDial }: { tiers: Record<Health, boole
   const row = 'flex items-center gap-2 whitespace-nowrap h-5'
   return (
     <div className={`cone-filters${hasDial ? ' cone-filters-dial' : ''}`}>
-      <div className="ops-sec-title mt-1.5 mb-1 text-[10.5px]" style={{ color: CC.sub }}>連線分級</div>
+      <div className="ops-sec-title mt-1.5 mb-1">連線分級</div>
       <SlidingMenu label="連線分級篩選" className="cc-slider-grid cc-slider-multiple cone-filter-tiers" hoverOnly>
         {TIERS.map(([h, t]) => {
           const on = tiers[h]
@@ -1036,16 +1156,15 @@ function Legend({ tiers, onTiers, root, hasDial }: { tiers: Record<Health, boole
 }
 
 const LABEL_CSS = `
-.dr-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2937; font-size: 11.5px;
+.dr-label { pointer-events: none; white-space: nowrap; text-align: center; line-height: 1.2; font-family: 'Noto Sans TC', sans-serif; color: #1f2937; font-size: var(--ops-type-body);
   padding: 2px 4px; border-radius: 3px; background: rgba(247,242,243,.94); }
 .dr-label b { display: block; font-weight: 600; }
-.dr-label i { display: block; font-style: normal; font-size: 10.5px; color: #64748b; }
+.dr-label i { display: block; font-style: normal; font-size: var(--ops-type-detail); color: #64748b; }
 .dr-label em { font-style: normal; font-weight: 700; color: #ef4444; }
 .dr-label em.ok { color: #1f2937; }
-.dr-sm { font-size: 10.5px; }
+.dr-sm { font-size: var(--ops-type-detail); }
 .dr-sm b { font-weight: 500; }
-.dr-center b { font-size: 13px; font-weight: 700; color: #1d4ed8; }
-.dr-focus b { color: #1d4ed8; font-weight: 700; }
+.dr-center b, .dr-focus b { font-size: var(--ops-type-section); font-weight: 700; color: #1d4ed8; }
 .dr-badge { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: #ef4444; color: #fff;
   font: 600 10px/1 Rubik, sans-serif; box-shadow: 0 0 0 1.5px #fff; transform: translate(12px, -2px); pointer-events: none; }
 `

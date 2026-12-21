@@ -33,8 +33,15 @@ function scopeTitle(sel: Selection) {
   return sel.meterId ?? sel.dcuId ?? (sel.city ? `${sel.city}${sel.office ? '・' + officeLabel(sel.office).replace(/\(.*\)/, '') : ''}${sel.district ? '・' + sel.district : ''}` : '全台')
 }
 
-export function OpsScopeSummary({ sel, kpi }: Pick<Props, 'sel' | 'kpi'>) {
-  const level = sel.meterId ? '電表' : sel.dcuId ? 'DCU' : sel.district ? '行政區' : sel.office ? '區處' : sel.city ? '縣市' : '全台'
+export function OpsScopeSummary({ sel, kpi, compactMeterChart = false }: Pick<Props, 'sel' | 'kpi'> & { compactMeterChart?: boolean }) {
+  if (sel.meterId && !compactMeterChart) {
+    return (
+      <section aria-label="目前範圍指標" className="cone-inline-summary ops-meter-summary">
+        <MeterChartSummary kpi={kpi} />
+      </section>
+    )
+  }
+  const level = sel.dcuId ? 'DCU' : sel.district ? '行政區' : sel.office ? '區處' : sel.city ? '縣市' : '全台'
   const title = scopeTitle(sel)
   const dcuStats = [
     { label: 'DCU', value: kpi.dcuTotal.toLocaleString() },
@@ -45,19 +52,21 @@ export function OpsScopeSummary({ sel, kpi }: Pick<Props, 'sel' | 'kpi'>) {
 
   return (
     <section key={title} aria-label="目前範圍指標" className="cone-inline-summary ed-stagger">
-      <div className="cone-summary-heading">
-        <h2 className="text-[15px] font-bold truncate" title={title}>{title}</h2>
-        <span className="text-[11.5px] shrink-0" style={{ color: CC.sub }}>{level}層級</span>
-      </div>
-      <div className="cone-summary-meters">
+      {!compactMeterChart && <div className="cone-summary-heading">
+        <h2 className="ops-sec-title truncate" title={title}>{title}</h2>
+        <span className="shrink-0" style={{ color: CC.sub }}>{level}層級</span>
+      </div>}
+      {compactMeterChart ? (
+        <div className="ops-meter-summary"><MeterChartSummary kpi={kpi} /></div>
+      ) : <div className="cone-summary-meters">
         <Donut total={kpi.meterTotal} on={kpi.meterTotal - kpi.meterOffline} />
         <div className="cone-summary-meter-values">
           <Stat color={BLUE} label="電表連線" value={kpi.meterRate.toFixed(1)} unit="%" />
           <Stat color={RED} label="斷線電表" value={kpi.meterOffline.toLocaleString()} warn={kpi.meterOffline > 0} />
           <Stat color={AMBER} label="歸屬錯誤" value={kpi.misassigned.toLocaleString()} />
         </div>
-      </div>
-      <dl className="cone-summary-dcus" style={{ color: CC.sub }}>
+      </div>}
+      <dl className="cone-summary-dcus" data-inline={compactMeterChart || undefined} style={{ color: CC.sub }}>
         {dcuStats.map(({ label, value, warn }) => (
           <div key={label}>
             <dt>{label}</dt>
@@ -66,6 +75,23 @@ export function OpsScopeSummary({ sel, kpi }: Pick<Props, 'sel' | 'kpi'>) {
         ))}
       </dl>
     </section>
+  )
+}
+
+function MeterChartSummary({ kpi }: { kpi: ScopeKpi }) {
+  return (
+    <>
+      <Donut total={kpi.meterTotal} on={kpi.meterTotal - kpi.meterOffline}
+        reading={{ caption: '連線率', value: kpi.meterTotal ? `${kpi.meterRate.toFixed(1)}%` : '—' }} />
+      <dl className="ops-meter-counts">
+        <div><dt>電表數</dt><dd className="cc-num">{kpi.meterTotal.toLocaleString()}</dd></div>
+        <div>
+          <dt>斷線電表</dt>
+          <dd className="cc-num" style={{ color: kpi.meterOffline ? RED : CC.text }}>{kpi.meterOffline.toLocaleString()}</dd>
+        </div>
+        <div><dt>歸屬錯誤</dt><dd className="cc-num">{kpi.misassigned.toLocaleString()}</dd></div>
+      </dl>
+    </>
   )
 }
 
@@ -95,7 +121,7 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
     <>
       {/* 每一層都保留台灣地圖；縣市以下再加趨勢圖，電表層加明細 */}
       <div className="ops-scope-map pt-3 shrink-0 flex flex-col" data-compact={sel.city ? '' : undefined}>
-        <div className="ops-scope-map-title text-[12.5px] font-semibold mb-1">縣市 DCU 連線率</div>
+        <div className="ops-scope-map-title ops-sec-title mb-1">縣市 DCU 連線率</div>
         <MiniTaiwanMap light palette={RADIAL_COLORS} selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
       </div>
       {sel.meterId ? <MeterDetail id={sel.meterId} />
@@ -106,7 +132,7 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
 
       {/* 頁籤表格（地圖固定在畫面上時，改由右下「排行」按鈕打開，原位置換成篩選） */}
       <div className="ops-rank-table flex-1 min-h-0 flex flex-col">
-      <SlidingMenu label="戰情摘要" className="mt-3 shrink-0 text-[12.5px]">
+      <SlidingMenu label="戰情摘要" className="mt-3 shrink-0 ops-type-detail">
         {tabs.map((x, i) => (
           <button key={x.label} type="button" data-menu-item="" aria-pressed={i === tab} onClick={() => setTab(i)}
             className="flex h-7 flex-1 items-center justify-center gap-1 px-1.5 whitespace-nowrap">
@@ -123,20 +149,20 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
   )
 }
 
-function Donut({ total, on }: { total: number; on: number }) {
+function Donut({ total, on, reading }: { total: number; on: number; reading?: { caption: string; value: string } }) {
   const r = 40, c = 2 * Math.PI * r, k = total ? on / total : 0
   const size = 70
   return (
     <div className="cone-donut relative shrink-0" style={{ width: size, height: size }}>
       <svg aria-hidden="true" width="100%" height="100%" viewBox="0 0 104 104">
         <circle cx={52} cy={52} r={r} fill="none" stroke={CC.track} strokeWidth={8} />
-        <circle cx={52} cy={52} r={r} fill="none" stroke={RED} strokeWidth={8} strokeDasharray={`${c} ${c}`} transform="rotate(-90 52 52)" />
+        {(!reading || total > 0) && <circle cx={52} cy={52} r={r} fill="none" stroke={RED} strokeWidth={8} strokeDasharray={`${c} ${c}`} transform="rotate(-90 52 52)" />}
         <circle cx={52} cy={52} r={r} fill="none" stroke={BLUE} strokeWidth={8} strokeDasharray={`${c * k} ${c}`} transform="rotate(-90 52 52)" style={{ transition: 'stroke-dasharray .6s' }} />
       </svg>
       <div className="absolute inset-0 grid place-items-center text-center leading-tight">
         <div>
-          <div className="cone-donut-cap text-[9px]" style={{ color: CC.sub }}>電表數</div>
-          <div className="cone-donut-num cc-num text-[11.5px] font-bold">{total.toLocaleString()}</div>
+          <div className="cone-donut-cap" style={{ color: CC.sub }}>{reading?.caption ?? '電表數'}</div>
+          <div className="cone-donut-num cc-num font-bold">{reading?.value ?? total.toLocaleString()}</div>
         </div>
       </div>
     </div>
@@ -146,8 +172,8 @@ function Donut({ total, on }: { total: number; on: number }) {
 function Stat({ color, label, value, unit, warn }: { color: string; label: string; value: string; unit?: string; warn?: boolean }) {
   return (
     <div className="cone-summary-meter-row leading-tight">
-      <div className="cone-stat-label flex items-center gap-1 text-[11px] whitespace-nowrap" style={{ color: CC.sub }}><i className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />{label}</div>
-      <div className="cone-stat-value cc-num text-xs font-semibold whitespace-nowrap" style={{ color: warn ? RED : CC.text }}>{value}<span className="text-[11px] font-normal ml-0.5" style={{ color: CC.sub }}>{unit}</span></div>
+      <div className="cone-stat-label flex items-center gap-1 whitespace-nowrap" style={{ color: CC.sub }}><i className="w-1.5 h-1.5 rounded-full" style={{ background: color }} />{label}</div>
+      <div className="cone-stat-value cc-num font-semibold whitespace-nowrap" style={{ color: warn ? RED : CC.text }}>{value}<span className="ops-type-detail font-normal ml-0.5" style={{ color: CC.sub }}>{unit}</span></div>
     </div>
   )
 }
@@ -173,9 +199,9 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
   const step = Math.ceil(n / 8)
   return (
     <div className="pt-3 shrink-0">
-      <div className="flex items-center text-[12.5px]">
-        <span className="ops-sec-title font-semibold">{caption}趨勢</span>
-        <SlidingMenu label="趨勢區間" className="ml-auto cc-slider-numbers text-[11.5px]">
+      <div className="flex items-center">
+        <span className="ops-sec-title">{caption}趨勢</span>
+        <SlidingMenu label="趨勢區間" className="ml-auto cc-slider-numbers ops-type-detail">
           {(['週', '月', '季', '年'] as const).map((s) => (
             <button key={s} type="button" data-menu-item="" aria-pressed={span === s} onClick={() => setSpan(s)}>{s}</button>
           ))}
@@ -203,9 +229,9 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
 function RankTable({ rank, sel, onRank, palette, hot, onHot }: { rank: Props['rank']; sel: Selection; onRank: (r: RankRow) => void; palette: Record<Health, string>; hot: string | null; onHot: (k: string | null) => void }) {
   const max = Math.max(1, ...rank.rows.map((r) => r.count))
   const meter = rank.kind === 'meter'
-  const th = 'h-8 text-[11.5px] font-normal'
+  const th = 'h-8 ops-type-detail font-normal'
   return (
-    <table className="w-full text-[12px]" style={{ tableLayout: 'fixed' }}>
+    <table className="w-full ops-type-body" style={{ tableLayout: 'fixed' }}>
       <colgroup><col /><col style={{ width: meter ? 64 : 104 }} /><col style={{ width: 58 }} /></colgroup>
       <thead className="sticky top-0 bg-white z-[1]" style={{ color: CC.sub }}>
         <tr>
@@ -244,9 +270,9 @@ function RankTable({ rank, sel, onRank, palette, hot, onHot }: { rank: Props['ra
 }
 
 function AlarmTable({ rows, onPick }: { rows: AlarmRow[]; onPick: (a: AlarmRow) => void }) {
-  const th = 'h-8 text-[11.5px] font-normal'
+  const th = 'h-8 ops-type-detail font-normal'
   return (
-    <table className="w-full text-[12px]" style={{ tableLayout: 'fixed' }}>
+    <table className="w-full ops-type-body" style={{ tableLayout: 'fixed' }}>
       <colgroup><col style={{ width: 84 }} /><col /><col style={{ width: 96 }} /></colgroup>
       <thead className="sticky top-0 bg-white z-[1]" style={{ color: CC.sub }}>
         <tr><th className={th + ' text-left'}>類型</th><th className={th + ' text-left'}>對象</th><th className={th + ' text-right'}>發生時間</th></tr>
@@ -284,8 +310,8 @@ function MeterDetail({ id }: { id: string }) {
   ]
   return (
     <div className="pt-3 shrink-0">
-      <div className="text-[12.5px] font-semibold mb-1.5">電表明細</div>
-      <div className="grid grid-cols-[92px_1fr] gap-y-1 text-[12px]">
+      <div className="ops-sec-title mb-1.5">電表明細</div>
+      <div className="grid grid-cols-[92px_1fr] gap-y-1">
         {rows.map(([k, v]) => (
           <div key={k} className="contents">
             <span style={{ color: CC.sub }}>{k}</span>
@@ -349,7 +375,7 @@ function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; ti
   return (
     <section className="mt-3 shrink-0" aria-label="排行圖">
       <div className="flex items-baseline justify-between">
-        <div className="ops-sec-title text-[12.5px] font-semibold">排行圖</div>
+        <div className="ops-sec-title">排行圖</div>
       </div>
       <svg viewBox={`0 0 ${W} ${H}`} className="block w-full select-none touch-none" role="group" aria-label={`${title} 的下層排行圖（立體）`}
         style={{ cursor: drag.current?.moved ? 'grabbing' : 'grab' }}

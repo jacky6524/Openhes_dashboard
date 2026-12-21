@@ -35,6 +35,15 @@ interface Props extends OpsWorkspaceTools {
 
 type Pop = 'help' | 'map' | 'details' | 'filters'
 
+export function OpsSideInfo({ side, summary, children }: { side: 'left' | 'right'; summary: ReactNode; children: ReactNode }) {
+  return (
+    <div className="cone-side-info" data-side={side}>
+      <div className="cone-side-body">{children}</div>
+      {summary && <div className="cone-side-summary cone-plain">{summary}</div>}
+    </div>
+  )
+}
+
 export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera, pagers, back, mapDetails, onCloseMap, scopeSummary, levelPath, pinMap, children }: Props) {
   // 右下角的按鈕一次只展開一個：說明、地圖與排行、範圍指標、篩選
   const [panel, setPanel] = useState<Pop | null>(null)
@@ -70,6 +79,16 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
   }, [])
   // 地圖與排行面板：面板內容＋篩選當成一整塊，緊湊排列後在畫面上下置中
   const wsRef = useRef<HTMLElement>(null)
+  const toolsRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const ws = wsRef.current, tools = toolsRef.current
+    if (!ws || !tools) return
+    const measure = () => { ws.style.setProperty('--ops-tools-height', `${tools.offsetHeight}px`) }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(tools)
+    return () => observer.disconnect()
+  }, [])
   useEffect(() => {
     const ws = wsRef.current
     if (!ws || !pinMap) return
@@ -78,7 +97,9 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
       const filters = ws.querySelector<HTMLElement>('.cone-filters')
       if (!panel) return
       const H = ws.clientHeight, h = panel.scrollHeight, f = filters && getComputedStyle(filters).display !== 'none' ? filters.offsetHeight : 0
-      const pad = Math.max(58, (H - h - f - 16) / 2)
+      const tools = toolsRef.current
+      const toolClearance = tools && ws.querySelector('.ops-meter-summary') ? H - tools.offsetTop + 12 : 58
+      const pad = Math.max(58, toolClearance, (H - h - f - 16) / 2)
       ws.style.setProperty('--stack-pad', `${Math.round(pad)}px`)
       ws.style.setProperty('--stack-filters', `${f}px`)
     }
@@ -126,13 +147,13 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
       <div ref={stageRef} className="cone-stage">{children}</div>
       {pinMap && (
         <aside className="cone-map-dock" aria-label="地圖與排行">
-          <div className="cone-drawer-heading"><h2 className="text-[13px] font-bold">地圖與排行</h2></div>
+          <div className="cone-drawer-heading"><h2 className="ops-sec-title">地圖與排行</h2></div>
           {scopeSummary && <div className="cone-dock-summary cone-side-summary cone-plain">{scopeSummary}</div>}
           {mapDetails}
         </aside>
       )}
       {/* 右下：說明、地圖與排行、範圍指標｜搜尋、視角、置中、篩選 */}
-      <div className="cone-bottom-tools">
+      <div ref={toolsRef} className="cone-bottom-tools">
         {tool('help', <HelpCircle size={14} />, '說明')}
         {!pinMap && tool('map', <MapIcon size={14} />, '地圖與排行')}
         {hasDetails && !summaryInline && !pinMap && tool('details', <Gauge size={14} />, '指標')}
@@ -145,7 +166,7 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
       {(panel === 'help' || (panel === 'map' && !pinMap)) && (
         <aside id={panelId} className={panel === 'map' ? 'cone-map-drawer' : 'cone-help-drawer'} aria-label={panel === 'map' ? '地圖與排行' : '操作說明'}>
           <div className="cone-drawer-heading">
-            <h2 className="text-[13px] font-bold">{panel === 'map' ? '地圖與排行' : '操作說明'}</h2>
+            <h2 className="ops-sec-title">{panel === 'map' ? '地圖與排行' : '操作說明'}</h2>
             <button type="button" onClick={closePanel} aria-label={panel === 'map' ? '關閉地圖與排行' : '關閉操作說明'}
               className="grid h-8 w-8 place-items-center rounded-md hover:bg-black/5"><X size={15} /></button>
           </div>

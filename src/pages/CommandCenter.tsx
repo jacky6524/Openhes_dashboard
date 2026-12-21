@@ -184,7 +184,7 @@ function CommandCenterBody() {
     onCloseMap: () => setMapHover(null),
     pinMap: !!sel.city,
     cornerMap: <OpsCornerMap sel={sel} mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
-    scopeSummary: !issuePoster && <OpsScopeSummary sel={sel} kpi={kpi} />,
+    scopeSummary: !issuePoster && <OpsScopeSummary sel={sel} kpi={kpi} compactMeterChart={mode === 'drill'} />,
     levelPath: !issuePoster && <ConeLevelTimeline levels={gauge.levels} reading={gauge.reading} onRoot={() => pick(EMPTY)} />,
   }
 

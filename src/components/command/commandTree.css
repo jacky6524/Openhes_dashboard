@@ -24,12 +24,22 @@
   color-scheme: light;
 }
 .cone-workspace {
+  --ops-type-title: clamp(23px, 3.2cqw, 38px);
+  --ops-type-section: 15px;
+  --ops-type-body: 13px;
+  --ops-type-detail: 12px;
+  --ops-type-value: 16px;
+  --ops-type-compact-value: clamp(var(--ops-type-detail), 1.8cqw, var(--ops-type-value));
   --ops-details-summary-width: clamp(116px, 16cqw, 142px);
   --ops-details-path-width: clamp(124px, 23cqw, 172px);
   --ops-details-gap: clamp(10px, 2cqw, 22px);
+  --ops-dial-tools-bottom: 218px;
   container-type: inline-size;
   background: var(--cc-bg);
+  font-size: var(--ops-type-body);
 }
+.ops-type-body { font-size: var(--ops-type-body); }
+.ops-type-detail { font-size: var(--ops-type-detail); }
 .cone-toolbar {
   position: absolute; inset: 12px 12px auto; z-index: 12;
   display: flex; align-items: start; justify-content: space-between; gap: 8px;
@@ -39,7 +49,7 @@
 .cone-tool {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   height: 36px; padding: 0 9px; border: 1px solid var(--cc-line); border-radius: 999px;
-  background: var(--cc-tip); color: var(--cc-sub); font-size: 12px; white-space: nowrap;
+  background: var(--cc-tip); color: var(--cc-sub); font-size: var(--ops-type-detail); white-space: nowrap;
 }
 .cone-tool:hover, .cone-tool[aria-expanded="true"] { background: var(--cc-fill-on); color: var(--cc-hi); }
 .cone-map-drawer, .cone-help-drawer {
@@ -62,11 +72,11 @@
   display: flex; align-items: center; justify-content: space-between; flex: 0 0 40px;
   padding-inline: 16px; border-bottom: 1px solid var(--cc-line); color: var(--cc-text);
 }
-.cone-help-content { overflow: auto; padding: 12px 16px 16px; font-size: 12px; }
+.cone-help-content { overflow: auto; padding: 12px 16px 16px; }
 .cone-help-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; align-items: start; }
 .cone-help-row > :first-child {
   padding: 2px 5px; border: 1px solid var(--cc-line-mid); border-radius: 4px;
-  background: var(--cc-fill); text-align: center; font-size: 11px;
+  background: var(--cc-fill); text-align: center; font-size: var(--ops-type-detail);
 }
 .cone-map-drawer .cc-ops-panel { flex: 1; height: auto; }
 .ops-scope-map { height: 300px; }
@@ -103,12 +113,13 @@
   background: rgb(247 242 243 / 89%);
 }
 .cone-summary-heading { display: flex; min-width: 0; flex-direction: column; gap: 1px; }
-.cone-summary-heading h2 { font-size: 13px; line-height: 1.3; }
-.cone-summary-heading > span { font-size: 10.5px; }
+.cone-summary-heading h2 { font-size: var(--ops-type-section); line-height: 1.3; }
+.cone-summary-heading > span { font-size: var(--ops-type-detail); }
 .cone-summary-meters { display: flex; align-items: center; flex-direction: column; gap: 3px; }
 .cone-summary-meter-values { display: grid; gap: 4px; width: 100%; }
 .cone-summary-meter-row, .cone-summary-dcus > div { display: flex; justify-content: space-between; align-items: baseline; gap: 5px; }
-.cone-summary-dcus { display: grid; gap: 3px; margin: 0; padding-top: 6px; border-top: 1px solid var(--cc-line); font-size: 11px; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.cone-summary-dcus { display: grid; gap: 3px; margin: 0; padding-top: 6px; border-top: 1px solid var(--cc-line); font-size: var(--ops-type-detail); line-height: 1.25; font-variant-numeric: tabular-nums; }
+.cone-summary-dcus dd { font-size: var(--ops-type-value); }
 .cone-camera-details .cone-pagers { grid-column: 1 / -1; justify-self: end; pointer-events: auto; }
 .cone-level-timeline ol { margin: 0; padding: 0; list-style: none; }
 .cone-level-timeline ol::before {
@@ -141,14 +152,14 @@ button.cone-level-step { pointer-events: auto; }
   padding: 2px 4px;
   background: rgb(247 242 243 / 92%);
   border-radius: 3px;
-  font-size: 11px;
+  font-size: var(--ops-type-detail);
   line-height: 1.3;
 }
-.cone-level-title { color: var(--cc-text); font-size: 12px; }
+.cone-level-title { color: var(--cc-text); font-size: var(--ops-type-body); }
 .cone-level-readout, .cone-level-value-line { display: flex; justify-content: end; align-items: baseline; gap: 5px; white-space: nowrap; }
-.cone-level-readout b { color: var(--cone-level-text, var(--cone-level-color)); font-size: 13px; }
+.cone-level-readout b { color: var(--cone-level-text, var(--cone-level-color)); font-size: var(--ops-type-section); }
 .cone-level-value { min-width: 0; overflow: hidden; color: var(--cc-text); font-weight: 600; text-overflow: ellipsis; }
-.cone-level-reading { flex-shrink: 0; font-size: 10.5px; }
+.cone-level-reading { flex-shrink: 0; }
 .cone-level-dot, .cone-level-marker { width: 8px; height: 8px; border: 1px solid var(--cc-line-strong); border-radius: 50%; }
 .cone-level-dot { justify-self: center; background: var(--cc-bg); }
 .cone-level-timeline [data-visited='true'] .cone-level-dot { background: var(--cc-line-mid); }
@@ -168,12 +179,12 @@ button.cone-level-step { pointer-events: auto; }
 button.cone-level-step:hover .cone-level-value { color: var(--cc-hi); font-weight: 700; }
 button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 1px; border-radius: 5px; }
 @media (prefers-reduced-motion: reduce) { .cone-level-marker { transition: none; } }
-.cone-view-switch { height: 36px; font-size: 12px; white-space: nowrap; }
+.cone-view-switch { height: 36px; font-size: var(--ops-type-detail); white-space: nowrap; }
 .cone-view-switch button { display: flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px; border-radius: 4px; }
 .cone-crumbs {
   position: absolute; top: 57px; left: 15px; max-width: calc(100% - 210px);
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
-  font-size: 12px; color: var(--cc-sub);
+  font-size: var(--ops-type-detail); color: var(--cc-sub);
 }
 /* 立體鑽取底圖：不畫方格，跟其他畫面一樣素底 */
 .ops-drill-canvas { background: none; }
@@ -216,7 +227,7 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-filters {
   position: absolute; right: 12px; bottom: 12px; z-index: 11; width: 226px;
   padding: 10px 11px; border: 1px solid var(--cc-line); border-radius: 7px;
-  background: var(--cc-tip); color: var(--cc-text); font-size: 11px;
+  background: var(--cc-tip); color: var(--cc-text); font-size: var(--ops-type-detail);
   box-shadow: 0 2px 8px rgb(32 48 40 / 5%);
 }
 .cone-filter-header { display: flex; align-items: center; gap: 10px; color: var(--cc-sub); }
@@ -235,11 +246,11 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
   padding: 7px 10px 10px 0; background: var(--cc-bg);
 }
 .cone-issue-caption-district { top: 119px; }
-.cone-issue-caption h2 { margin: 0; font-size: clamp(22px, 2.6vw, 32px); font-weight: 750; letter-spacing: .05em; }
-.cone-issue-stats { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; color: var(--cc-sub); font-size: 11px; }
-.cone-issue-stats b { color: #8f2341; font-size: 18px; font-variant-numeric: tabular-nums; }
+.cone-issue-caption h2 { margin: 0; font-size: var(--ops-type-title); font-weight: 750; letter-spacing: .05em; }
+.cone-issue-stats { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; color: var(--cc-sub); font-size: var(--ops-type-body); }
+.cone-issue-stats b { color: #8f2341; font-size: var(--ops-type-value); font-variant-numeric: tabular-nums; }
 .cone-issue-stats .cone-inbound b { color: #7c3aed; }
-.cone-issue-caption p { margin-top: 4px; color: var(--cc-sub); font-size: 12px; }
+.cone-issue-caption p { margin-top: 4px; color: var(--cc-sub); font-size: var(--ops-type-detail); }
 .cone-filter-tiers { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 6px; margin-top: 7px; }
 .cone-filter-tiers button { display: flex; align-items: center; gap: 6px; text-align: left; padding: 3px 6px; }
 .cone-filter-tiers i { width: 7px; height: 7px; border-radius: 50%; }
@@ -402,7 +413,7 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-workspace .cone-pagers-overlay { top: 12px; }
 /* 窄畫面且下方有電表轉盤：右下工具改到轉盤上方，展開的面板再往上 */
 @container (max-width: 1050px) {
-  .cone-workspace:has(.cone-filters-dial) .cone-bottom-tools { bottom: 218px; }
+  .cone-workspace:has(.cone-filters-dial) .cone-bottom-tools { bottom: var(--ops-dial-tools-bottom); }
   .cone-workspace:has(.cone-filters-dial) :is(.cone-details-pop, .cone-map-drawer, .cone-help-drawer, .cone-filters) { bottom: 264px; }
   .cone-workspace .cone-filters-dial { left: auto; right: 12px; }
   .cone-workspace:has(.cone-filters-dial) .cone-map-drawer { height: min(630px, calc(100% - 276px)); }
@@ -412,6 +423,8 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 /* 浮在圖面上的小資訊（行政區標籤、電表翻頁、跨台連線）：不畫外框，只留淡底讓字看得清楚 */
 .cone-plain { border: 0; border-radius: 4px; background: rgb(247 242 243 / 89%); box-shadow: none; }
 .cone-district.cone-plain:hover { color: #6a50e8 !important; }
+.cone-cross-row { display: grid; grid-template-columns: minmax(0, 1fr) repeat(2, minmax(48px, 22%)); }
+.cone-dial-title { font-size: var(--ops-type-value); }
 
 /* 行政區標籤、電表翻頁、跨台連線：排成一欄，放在沒有淡化節點的那一側空白處，垂直置中 */
 .cone-side-info {
@@ -425,12 +438,12 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-side-info .cone-pagers { align-items: inherit; }
 
 /* 翻頁下方：這個區處有哪些行政區、各幾台、在第幾頁；目前這頁有的行政區加深 */
-.cone-areas { padding: 8px 12px; font-size: 15px; width: 250px; pointer-events: auto; }
+.cone-areas { padding: 8px 12px; font-size: var(--ops-type-body); width: 250px; pointer-events: auto; }
 .cone-areas-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; white-space: nowrap; margin-bottom: 4px; font-weight: 600; color: var(--cc-text); }
-.cone-areas-head span { font-size: 12.5px; font-weight: 400; color: var(--cc-sub); }
+.cone-areas-head span { font-size: var(--ops-type-detail); font-weight: 400; color: var(--cc-sub); }
 .cone-areas ul { display: grid; gap: 1px; max-height: 40vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
 .cone-areas button { display: flex; justify-content: space-between; gap: 16px; width: 100%; padding: 2px 0; text-align: left; white-space: nowrap; color: var(--cc-sub); }
-.cone-areas button span { font-size: 13.5px; color: var(--cc-sub); }
+.cone-areas button span { color: var(--cc-sub); }
 .cone-areas button[data-here] { color: var(--cc-text); font-weight: 600; }
 .cone-areas button:hover { color: #6a50e8; }
 
@@ -458,8 +471,8 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 
 /* 旁欄最上方的位置大標：一眼看出現在在哪個區處、哪一區 */
 .cone-where { display: flex; flex-direction: column; align-items: inherit; gap: 2px; margin-bottom: 4px; animation: ed-rise .45s ease-out both; }
-.cone-where-trail { font-size: 17px; color: var(--cc-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
-.cone-where-title { font-size: 38px; line-height: 1.15; font-weight: 700; color: var(--cc-text); letter-spacing: -.01em; }
+.cone-where-trail { font-size: var(--ops-type-body); color: var(--cc-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.cone-where-title { font-size: var(--ops-type-title); line-height: 1.15; font-weight: 700; color: var(--cc-text); letter-spacing: -.01em; }
 .cone-side-info[data-side="right"] .cone-where { text-align: right; }
 @media (prefers-reduced-motion: reduce) { .cone-where { animation: none; } }
 
@@ -478,12 +491,10 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 }
 .cone-level-dock .cone-level-step { height: auto; grid-template-columns: 1fr; grid-template-rows: 16px auto; justify-items: start; gap: 6px; text-align: left; }
 .cone-level-dock .cone-level-dot { grid-row: 1; align-self: center; justify-self: start; margin-left: 4px; }
-.cone-level-dock .cone-level-detail { grid-row: 2; justify-self: start; align-items: flex-start; font-size: 12px; padding: 2px 8px 2px 0; }
-.cone-level-dock .cone-level-title { font-size: 13px; }
+.cone-level-dock .cone-level-detail { grid-row: 2; justify-self: start; align-items: flex-start; padding: 2px 8px 2px 0; }
 .cone-level-dock .cone-level-readout, .cone-level-dock .cone-level-value-line { justify-content: start; flex-wrap: wrap; white-space: normal; }
 .cone-level-dock .cone-level-value { white-space: normal; overflow-wrap: anywhere; max-width: 100%; }
 .cone-level-dock .cone-level-detail { width: 100%; }
-.cone-level-dock .cone-level-readout b { font-size: 15px; }
 /* 目前層級的大圓點沿著橫線滑動 */
 .cone-level-dock .cone-level-marker {
   top: 1.5px; right: auto; left: calc(var(--cone-level-current) * 100% / var(--cone-level-count) + 2px);
@@ -535,20 +546,16 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-side-summary { width: 340px; max-width: 100%; padding: 14px 16px; }
 .cone-side-summary .cone-inline-summary { display: grid; gap: 12px; }
 .cone-side-summary .cone-summary-heading { flex-direction: row; align-items: baseline; justify-content: space-between; gap: 10px; }
-.cone-side-summary .cone-summary-heading h2 { font-size: 20px; line-height: 1.25; }
-.cone-side-summary .cone-summary-heading > span { font-size: 13px; }
+.cone-side-summary .cone-summary-heading h2 { line-height: 1.25; }
 .cone-side-summary .cone-summary-meters { flex-direction: row; align-items: center; gap: 16px; }
 .cone-side-summary .cone-donut { width: 112px !important; height: 112px !important; }
-.cone-side-summary .cone-donut-cap { font-size: 12px; }
-.cone-side-summary .cone-donut-num { font-size: 18px; }
 .cone-side-summary .cone-summary-meter-values { gap: 8px; flex: 1; }
-.cone-side-summary .cone-stat-label { font-size: 14px; gap: 6px; }
+.cone-side-summary .cone-stat-label { gap: 6px; }
 .cone-side-summary .cone-stat-label i { width: 8px; height: 8px; }
-.cone-side-summary .cone-stat-value { font-size: 20px; font-weight: 700; }
-.cone-side-summary .cone-stat-value span { font-size: 13px; }
-.cone-side-summary .cone-summary-dcus { grid-template-columns: 1fr 1fr; gap: 10px 16px; padding-top: 12px; font-size: 13px; }
+.cone-side-summary .cone-stat-value { font-size: var(--ops-type-value); font-weight: 700; }
+.cone-side-summary .cone-summary-dcus { grid-template-columns: 1fr 1fr; gap: 10px 16px; padding-top: 12px; font-size: var(--ops-type-body); }
 .cone-side-summary .cone-summary-dcus > div { flex-direction: column; align-items: flex-start; gap: 2px; }
-.cone-side-summary .cone-summary-dcus dd { margin: 0; font-size: 20px; }
+.cone-side-summary .cone-summary-dcus dd { margin: 0; }
 
 /* 玻璃再透明一點：面板裡原本實心白的卡片、表頭也改半透明 */
 .cone-map-dock .bg-white, .cone-map-dock thead { background: rgb(255 255 255 / 45%) !important; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
@@ -652,8 +659,8 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-side-map { height: 180px; }
 .cone-workspace[data-map-docked] .cone-side-info { max-height: calc(100% - 140px); }
 /* 面板小節標題改成大標，跟範圍標題（嘉義縣・嘉義區處…）同字級 */
-.ops-sec-title { font-size: 15px !important; font-weight: 700 !important; color: var(--cc-text, #1f1a1c) !important; }
-.ops-sec-title .ops-sec-note { font-size: 11px; font-weight: 400; color: var(--cc-sub, #8a7f84); margin-left: 2px; }
+.ops-sec-title { font-size: var(--ops-type-section, 15px) !important; font-weight: 700 !important; color: var(--cc-text, #1f1a1c) !important; }
+.ops-sec-title .ops-sec-note { font-size: var(--ops-type-detail); font-weight: 400; color: var(--cc-sub, #8a7f84); margin-left: 2px; }
 /* 面板內容緊湊排列、整塊上下置中，不留大段空白 */
 .cone-workspace[data-map-docked] .cone-map-dock > .cc-ops-panel { flex: 0 0 auto; }
 .cone-workspace[data-map-docked] .cone-map-dock .cc-ops-panel > * { flex-grow: 0 !important; }
@@ -698,4 +705,94 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-level-dock[data-split] li[aria-current] .cone-level-dot {
   width: 13px; height: 13px; margin-left: 1px; margin-top: -1px; border: 0; background: var(--cone-level-color);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--cone-level-color) 25%, transparent);
+}
+
+/* Keep the plot and the information column in separate areas of the same surface. */
+.cone-stage {
+  --ops-info-width: min(360px, calc(50cqw - 24px));
+  --ops-plot-gap: clamp(16px, 1.5cqw, 24px);
+  --ops-info-inset: calc(var(--ops-info-width) + 12px + var(--ops-plot-gap));
+  --ops-dock-inset: clamp(0px, calc(100cqw - var(--ops-info-inset) - 400px), calc(var(--map-dock-w, 0px) + 12px + var(--ops-plot-gap)));
+}
+.cone-stage:has(> .cone-side-info) > .ops-chart-viewport { overflow: clip; }
+.cone-stage:has(> .cone-side-info[data-side="right"]) > .ops-chart-viewport { right: var(--ops-info-inset); }
+.cone-stage:has(> .cone-side-info[data-side="left"]) > .ops-chart-viewport { left: var(--ops-info-inset); }
+.cone-workspace[data-map-docked] .cone-stage:has(> .cone-side-info[data-side="right"]) > .ops-chart-viewport { left: var(--ops-dock-inset); }
+.cone-workspace[data-map-docked] .cone-stage:has(> .cone-side-info[data-side="left"]) > .ops-chart-viewport { right: var(--ops-dock-inset); }
+.cone-stage:has(> .ops-chart-viewport) .cone-where { max-width: 100%; }
+.cone-stage:has(> .ops-chart-viewport) .cone-where-title { max-width: 100%; }
+.cone-stage:has(> .ops-chart-viewport) .cone-where-title > span {
+  display: inline-block;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.cone-stage:has(> .ops-chart-viewport) .cone-where-title.cc-num > span { display: block; }
+
+.cone-side-body { display: contents; }
+.cone-workspace .cone-side-info:has(.ops-meter-summary) {
+  --meter-toolbar-offset: 12px;
+  --meter-side-bottom: calc(var(--meter-toolbar-offset) + var(--ops-tools-height, 36px) + 12px);
+  inset-block: 12px var(--meter-side-bottom);
+  height: max-content;
+  max-height: calc(100% - var(--meter-side-bottom) - 12px);
+  margin-block: auto;
+  translate: none;
+}
+.cone-side-info:has(.ops-meter-summary) .cone-side-body {
+  display: flex;
+  flex-direction: column;
+  align-items: inherit;
+  gap: inherit;
+  width: 100%;
+  min-height: 0;
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+.cone-side-info:has(.ops-meter-summary) .cone-side-body > * { flex-shrink: 0; }
+.cone-side-info:has(.ops-meter-summary) .cone-side-summary { flex: none; padding-block: 4px; }
+.ops-meter-summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(6px, 1.2cqw, 14px);
+  padding-block: 4px;
+}
+.ops-meter-summary .cone-donut {
+  width: clamp(58px, 8cqw, 88px) !important;
+  height: clamp(58px, 8cqw, 88px) !important;
+}
+.cone-donut-cap { font-size: var(--ops-type-detail); }
+.cone-donut-num { font-size: var(--ops-type-value); }
+.ops-meter-summary .cone-donut-num { font-size: var(--ops-type-compact-value); }
+.ops-meter-counts {
+  display: grid;
+  gap: 5px;
+  color: var(--cc-sub);
+  font-size: var(--ops-type-body);
+}
+.ops-meter-counts > div { display: flex; align-items: baseline; justify-content: space-between; gap: 5px; }
+.ops-meter-counts dd { margin: 0; color: var(--cc-text); font-size: var(--ops-type-value); font-weight: 700; }
+.cone-summary-dcus[data-inline] {
+  grid-template-columns: minmax(min-content, .8fr) minmax(min-content, 1fr) minmax(min-content, 1.4fr) minmax(min-content, 1.2fr);
+  column-gap: clamp(10px, 1.25cqw, 16px);
+  padding-top: 0;
+  border-top: 0;
+}
+.cone-summary-dcus[data-inline] > div { align-items: flex-start; flex-direction: column; justify-content: space-between; }
+.cone-summary-dcus[data-inline] dt { word-break: keep-all; overflow-wrap: anywhere; }
+.cone-summary-dcus[data-inline] dd { white-space: nowrap; }
+.cone-summary-dcus[data-inline] dd { font-size: var(--ops-type-compact-value); }
+@container (max-width: 1050px) {
+  .cone-workspace:has(.cone-filters-dial) .cone-side-info:has(.ops-meter-summary) {
+    --meter-toolbar-offset: var(--ops-dial-tools-bottom);
+  }
+}
+@container (max-width: 760px) {
+  .cone-workspace[data-map-docked]:has(.ops-meter-summary) :is(.cone-map-dock, .cone-filters) {
+    width: min(calc(var(--map-dock-w) + 12px), 38cqw);
+  }
+  .cone-stage:has(.ops-meter-summary) { --ops-info-width: min(360px, calc(55cqw - 12px)); }
+  .cone-stage .cone-side-info:has(.ops-meter-summary) { max-width: var(--ops-info-width); }
+  .cone-side-info:has(.ops-meter-summary) .cone-side-summary { padding-inline: 6px; }
 }
