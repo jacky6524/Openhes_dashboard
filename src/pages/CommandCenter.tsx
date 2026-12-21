@@ -178,7 +178,7 @@ function CommandCenterBody() {
   }, [menuOpen])
   const pickMode = (id: ViewMode) => { setMode(id); clearHighlights(); if (id === 'cone') setSel((s) => coneIssueSelection(s, cone)) }
   const workspace: OpsWorkspaceTools = {
-    mapDetails: <OpsPanel sel={sel} kpi={kpi} alarms={alarms} rank={rank} onRank={onRank} onAlarm={onAlarm}
+    mapDetails: <OpsPanel sel={sel} kpi={kpi} alarms={alarms} rank={rank} onRank={onRank} onAlarm={onAlarm} view={mode === 'drill' ? dim : undefined}
       mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
     onCloseMap: () => setMapHover(null),
     pinMap: !!sel.city,

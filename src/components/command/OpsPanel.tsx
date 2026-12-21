@@ -1,7 +1,7 @@
 /**
  * 操作版的直式範圍指標與可展開的地圖、排行和告警。
  */
-import { useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { AlertTriangle, Unplug } from 'lucide-react'
 import { dcuById, meterById } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
@@ -25,6 +25,8 @@ interface Props {
   mapHover: string | null
   onMapHover: (c: string | null) => void
   onMapPick: (c: string) => void
+  /** 立體鑽取目前的視角：排行圖跟著對齊（俯視＝正上方、探索＝斜看） */
+  view?: '3d' | '2d'
 }
 
 export const meterLabel = (h: Health) => ({ normal: '連線', warn: '歸屬錯誤', alert: '異常', off: '斷線', none: '停用' })[h]
@@ -108,7 +110,7 @@ export function OpsCornerMap({ sel, mapHover, onMapHover, onMapPick }: Pick<Prop
   return <MiniTaiwanMap light palette={RADIAL_COLORS} selected={sel.city} hovered={mapHover} onHover={onMapHover} onPick={onMapPick} />
 }
 
-function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, onMapHover, onMapPick, title }: Props & { title: string }) {
+function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, onMapHover, onMapPick, title, view }: Props & { title: string }) {
   const off = alarms.filter((a) => a.kind === 'dcuOffline'), mis = alarms.filter((a) => a.kind === 'misassigned')
   const [tab, setTab] = useState(0)
   const [hot, setHot] = useState<string | null>(null)
@@ -128,7 +130,7 @@ function OpsPanelDetails({ sel, kpi, alarms, rank, onRank, onAlarm, mapHover, on
         : sel.city ? <Trend seed={title} rate={sel.dcuId ? kpi.meterRate : kpi.dcuRate} caption={sel.dcuId ? '電表連線率' : 'DCU 連線率'} /> : null}
 
       {/* 排行圖：套用立體樹 2.0 的扇形樣式，資料就是下方的排行 */}
-      <RankRose rank={rank} title={title} hot={hot} onHot={setHot} onRank={onRank} />
+      <RankRose rank={rank} title={title} hot={hot} onHot={setHot} onRank={onRank} view={view} focusKey={sel.meterId ?? null} />
 
       {/* 頁籤表格（地圖固定在畫面上時，改由右下「排行」按鈕打開，原位置換成篩選） */}
       <div className="ops-rank-table flex-1 min-h-0 flex flex-col">
@@ -326,26 +328,87 @@ function MeterDetail({ id }: { id: string }) {
 /**
  * 排行圖：立體樹 2.0 的扇形樣式縮成小視窗，而且是立體的。
  * 一瓣＝排行的一列；扇形長度＝數量（DCU 數或電表數）；顏色＝連線率分級；
- * 立起來的高度＝斷線比例（越高斷線越多）。拖曳左右旋轉、上下改傾斜，雙擊切換俯視／立體。
+ * 立起來的高度＝斷線比例（越高斷線越多）。跟著立體鑽取的方位與視角；點一下選取（大圖同步亮起），點兩下進入下一層。
  * 滑過與下方表格互相加亮，點一下＝點排行列。
  */
 const ROSE_MAX = 36
-function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; title: string; hot: string | null; onHot: (k: string | null) => void; onRank: (r: RankRow) => void }) {
+interface DrillOrient { scene: string; angles: { key: string; label: string; a: number }[]; focus: string | null }
+/** 排行列對應到大圖節點：同 key、key 的最後一段、名稱相同或尾碼相同 */
+function matchOrient(rows: RankRow[], o: DrillOrient) {
+  const out = new Map<string, { key: string; a: number }>()
+  for (const r of rows) {
+    const hit = o.angles.find((x) => x.key === r.key) ?? o.angles.find((x) => x.key.split('|').pop() === r.key || x.key.split(':').pop() === r.key)
+      ?? o.angles.find((x) => x.label === r.name) ?? o.angles.find((x) => x.label.length >= 3 && (r.name.endsWith(x.label) || x.label.endsWith(r.name)))
+    if (hit) out.set(r.key, { key: hit.key, a: hit.a })
+  }
+  return out.size >= Math.min(2, rows.length) ? out : null
+}
+function RankRose({ rank, title, hot, onHot, onRank, view, focusKey }: { rank: Props['rank']; title: string; hot: string | null; onHot: (k: string | null) => void; onRank: (r: RankRow) => void; view?: '3d' | '2d'; focusKey?: string | null }) {
+  // 跟著大圖轉：立體鑽取每一幀送來各節點的方位角與目前焦點，排行圖照同樣方位擺放
+  const [orient, setOrient] = useState<DrillOrient | null>(null)
+  useEffect(() => {
+    const on = (e: Event) => setOrient((e as CustomEvent<DrillOrient | null>).detail)
+    window.addEventListener('ops-drill-orient', on)
+    return () => window.removeEventListener('ops-drill-orient', on)
+  }, [])
   const [rot, setRot] = useState(0)
-  const [tilt, setTilt] = useState(0.95) // 0＝俯視、1＝最斜
+  const [tilt, setTilt] = useState(view === '2d' ? 0 : 0.95) // 0＝俯視、1＝最斜
+  const tiltRef = useRef(tilt); tiltRef.current = tilt
+  // 跟大圖的視角對齊：俯視就平放、探索就斜看，平順過渡
+  useEffect(() => {
+    if (!view) return
+    const from = tiltRef.current, to = view === '2d' ? 0 : 0.95
+    if (Math.abs(from - to) < 0.001) return
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { setTilt(to); return }
+    const t0 = performance.now(), dur = 650
+    let raf = 0
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / dur), e = p < 0.5 ? 2 * p * p : 1 - (-2 * p + 2) ** 2 / 2
+      setTilt(from + (to - from) * e)
+      if (p < 1) raf = requestAnimationFrame(step)
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [view])
   const drag = useRef<{ x: number; y: number; rot: number; tilt: number; moved: boolean } | null>(null)
   // 列太多時只畫最差的 36 列（排行本來就依最差排序），其餘看下方表格
-  const rows = rank.rows.slice(0, ROSE_MAX)
+  // 大圖有送方位時：每一列放在大圖同一個節點的方位上（找不到對應節點的列不畫，看下方表格）
+  const synced = orient ? matchOrient(rank.rows, orient) : null
+  const rows = synced ? rank.rows.filter((r) => synced.has(r.key)).slice(0, Math.max(ROSE_MAX, synced.size)) : rank.rows.slice(0, ROSE_MAX)
+  const focus = orient?.focus ? rows.find((r) => synced?.get(r.key)?.key === orient.focus)?.key ?? null : null
+  // 反過來：滑過排行圖（或下方排行表）的一列時，大圖同一個節點跟著亮起
+  // 點一下＝選取（大圖同步亮起），點兩下＝進入下一層
+  const [picked, setPicked] = useState<string | null>(null)
+  const rankId = `${rank.kind}|${rank.title}|${rank.rows.length}|${rank.rows[0]?.key ?? ''}`
+  useEffect(() => { setPicked(null) }, [rankId])
+  const hotKey = hot ?? picked
+  const hotNode = hotKey && synced ? synced.get(hotKey)?.key ?? null : null
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('ops-rose-hot', { detail: hotNode }))
+  }, [hotNode])
+  useEffect(() => () => { window.dispatchEvent(new CustomEvent('ops-rose-hot', { detail: null })) }, [])
   if (rows.length < 2) return null
   const W = 360, H = 340, cx = W / 2, cy = H / 2 + 10, R0 = 12, R = 86, HMAX = 40
   const phi = tilt * 1.05 // 傾斜角（弧度）
   const sy = Math.cos(phi), sz = Math.sin(phi)
   const n = rows.length, step = (Math.PI * 2) / n, gap = Math.min(0.05, step * 0.1)
+  // 同步時每個扇形往兩側延伸到相鄰扇形的中間，整圈填滿（不因大圖節點較多而變細）
+  const span = new Map<string, [number, number]>()
+  if (synced) {
+    const TAU = Math.PI * 2, norm = (a: number) => ((a % TAU) + TAU) % TAU
+    const list = rows.map((r) => ({ k: r.key, a: norm(synced.get(r.key)!.a) })).sort((x, y) => x.a - y.a)
+    list.forEach((it, i) => {
+      const prev = list[(i - 1 + list.length) % list.length].a, next = list[(i + 1) % list.length].a
+      const dPrev = norm(it.a - prev) || TAU, dNext = norm(next - it.a) || TAU
+      const lim = Math.PI / 2 // 單邊最多 90°，列很少時不會變成半圓
+      span.set(it.k, [Math.min(dPrev / 2, lim), Math.min(dNext / 2, lim)])
+    })
+  }
   const max = Math.max(1, ...rows.map((r) => r.count))
   const worstOff = Math.max(1, ...rows.map((r) => 100 - r.rate))
   const radius = (r: RankRow) => R0 + (R - R0) * Math.sqrt(r.count / max)
   const height = (r: RankRow) => 4 + (HMAX - 4) * (100 - r.rate) / worstOff
-  const ang = (i: number) => -Math.PI / 2 + i * step + rot
+  const ang = (i: number) => synced ? synced.get(rows[i].key)!.a : -Math.PI / 2 + i * step + rot
   const Q = (a: number, r: number, z: number): [number, number] => [cx + Math.cos(a) * r, cy + Math.sin(a) * r * sy - z * sz]
   const pts = (list: [number, number][]) => list.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
   const unit = rank.kind === 'dcu' ? '電表數' : rank.kind === 'meter' ? '電表' : 'DCU 數'
@@ -360,17 +423,20 @@ function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; ti
     const v = parseInt(hex.slice(1), 16), f = (c: number) => Math.round(c * k)
     return `rgb(${f(v >> 16 & 255)},${f(v >> 8 & 255)},${f(v & 255)})`
   }
-  const onDown = (e: React.PointerEvent) => { drag.current = { x: e.clientX, y: e.clientY, rot, tilt, moved: false }; (e.currentTarget as Element).setPointerCapture(e.pointerId) }
+  // 按下時先不抓指標，真的開始拖曳才抓：點一下、點兩下才會落在扇形上
+  const onDown = (e: React.PointerEvent) => { drag.current = { x: e.clientX, y: e.clientY, rot, tilt, moved: false } }
   const onMove = (e: React.PointerEvent) => {
     const d = drag.current; if (!d) return
     const dx = e.clientX - d.x, dy = e.clientY - d.y
     if (!d.moved && Math.hypot(dx, dy) < 4) return
+    if (!d.moved) (e.currentTarget as Element).setPointerCapture(e.pointerId)
     d.moved = true
     setRot(d.rot + dx * 0.012); setTilt(Math.min(1, Math.max(0, d.tilt + dy * 0.006)))
   }
   const onUp = () => { setTimeout(() => { drag.current = null }, 0) }
-  const on = (r: RankRow) => r.key === hot
-  const pickRow = (r: RankRow) => { if (!drag.current?.moved) onRank(r) }
+  const lit = hot ?? picked ?? focus ?? (focusKey && rows.some((r) => r.key === focusKey) ? focusKey : null)
+  const on = (r: RankRow) => r.key === lit
+  const pickRow = (r: RankRow) => { if (!drag.current?.moved) setPicked((k) => (k === r.key ? null : r.key)) }
 
   return (
     <section className="mt-3 shrink-0" aria-label="排行圖">
@@ -380,13 +446,13 @@ function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; ti
       <svg viewBox={`0 0 ${W} ${H}`} className="block w-full select-none touch-none" role="group" aria-label={`${title} 的下層排行圖（立體）`}
         style={{ cursor: drag.current?.moved ? 'grabbing' : 'grab' }}
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
-        onDoubleClick={() => setTilt(tilt > 0.3 ? 0 : 0.95)}>
+>
         <ellipse cx={cx} cy={cy} rx={R} ry={R * sy} fill="none" stroke={CC.line} strokeDasharray="2 4" />
         <ellipse cx={cx} cy={cy} rx={(R0 + R) / 2} ry={(R0 + R) / 2 * sy} fill="none" stroke={CC.line} strokeDasharray="2 4" />
         {order.map(({ r, i }) => {
-          const col = RADIAL_COLORS[r.health], on = r.key === hot, dim = hot && !on
+          const col = RADIAL_COLORS[r.health], on = r.key === lit, dim = lit && !on
           const rr = radius(r) * (on ? 1.06 : 1), h = height(r) * (on ? 1.1 : 1)
-          const a0 = ang(i) - step / 2 + gap / 2, a1 = ang(i) + step / 2 - gap / 2, K = Math.max(3, Math.ceil((a1 - a0) / 0.12))
+          const [hL, hR] = span.get(r.key) ?? [step / 2, step / 2], g = Math.min(gap, (hL + hR) * 0.1) / 2, a0 = ang(i) - hL + g, a1 = ang(i) + hR - g, K = Math.max(3, Math.ceil((a1 - a0) / 0.12))
           const arc = (z: number) => Array.from({ length: K + 1 }, (_, k) => Q(a0 + (a1 - a0) * k / K, rr, z))
           const top = [Q(0, 0, h), ...arc(h)], wall = [...arc(0), ...arc(h).reverse()]
           const side0 = [Q(0, 0, 0), Q(a0, rr, 0), Q(a0, rr, h), Q(0, 0, h)], side1 = [Q(0, 0, 0), Q(a1, rr, 0), Q(a1, rr, h), Q(0, 0, h)]
@@ -395,7 +461,7 @@ function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; ti
             <g key={r.key} opacity={op} className="cursor-pointer outline-none" style={{ transition: 'opacity .15s' }}
               role="button" tabIndex={0} aria-label={`${r.name}，連線率 ${r.rate.toFixed(1)}%，${unit} ${r.count}`}
               onMouseEnter={() => onHot(r.key)} onMouseLeave={() => onHot(null)} onFocus={() => onHot(r.key)} onBlur={() => onHot(null)}
-              onClick={() => pickRow(r)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onRank(r) } }}>
+              onClick={() => pickRow(r)} onDoubleClick={() => onRank(r)} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onRank(r) } }}>
               {sz > 0.05 && <>
                 <polygon points={pts(side0)} fill={shade(col, 0.72)} />
                 <polygon points={pts(side1)} fill={shade(col, 0.72)} />
@@ -414,15 +480,15 @@ function RankRose({ rank, title, hot, onHot, onRank }: { rank: Props['rank']; ti
           const bad = r.health === 'alert' || r.health === 'off'
           if (dense) return (
             <g key={r.key} pointerEvents="none">
-            <line x1={Q(a, radius(r), height(r))[0]} y1={Q(a, radius(r), height(r))[1]} x2={x} y2={y} stroke={CC.line} strokeWidth={0.6} opacity={hot && !on(r) ? 0.3 : 0.8} />
+            <line x1={Q(a, radius(r), height(r))[0]} y1={Q(a, radius(r), height(r))[1]} x2={x} y2={y} stroke={CC.line} strokeWidth={0.6} opacity={lit && !on(r) ? 0.3 : 0.8} />
             <text x={x} y={y} dominantBaseline="middle" textAnchor={c < 0 ? 'end' : 'start'} transform={`rotate(${deg.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)})`} fontSize={on(r) ? 10.5 : 9} fontWeight={on(r) || bad ? 700 : 500} pointerEvents="none"
-              fill={STATUS_TEXT[r.health]} stroke="#fff" strokeWidth={2.5} paintOrder="stroke" opacity={hot && !on(r) ? 0.45 : 1} className="cc-num">
+              fill={STATUS_TEXT[r.health]} stroke="#fff" strokeWidth={2.5} paintOrder="stroke" opacity={lit && !on(r) ? 0.45 : 1} className="cc-num">
               <tspan fill={CC.text}>{nameOf(r)}</tspan> {valueOf(r)}
             </text>
             </g>
           )
           return (
-            <g key={r.key} pointerEvents="none" opacity={hot && r.key !== hot ? 0.35 : 1}>
+            <g key={r.key} pointerEvents="none" opacity={lit && r.key !== lit ? 0.35 : 1}>
               <text x={x} y={y - 6} textAnchor={anchor} fontSize={10.5} fontWeight={600} fill={CC.text} stroke="#fff" strokeWidth={3} paintOrder="stroke">{short(r.name)}</text>
               <text x={x} y={y + 6} textAnchor={anchor} fontSize={bad ? 11 : 10} fontWeight={bad ? 700 : 400} fill={STATUS_TEXT[r.health]} stroke="#fff" strokeWidth={3} paintOrder="stroke" className="cc-num">
                 {valueOf(r)}

@@ -646,7 +646,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   camera.position.set(0, 160, 300)
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true; controls.dampingFactor = 0.1
-  controls.minDistance = 20; controls.maxDistance = 1400; controls.screenSpacePanning = true
+  controls.minDistance = 20; controls.maxDistance = 1400; controls.screenSpacePanning = true; controls.enablePan = false
 
   let cur: Built | null = null
   const outgoing: Built[] = []
@@ -655,6 +655,8 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   let view = initialDim
   let flatness = view === '2d' ? 1 : 0
   let hover: string | null = null, ext: string | null = null
+  /** 左邊排行圖滑過的節點 */
+  let roseHot: string | null = null
   const resolution = new THREE.Vector2()
   const UP = new THREE.Vector3(0, 1, 0)
 
@@ -701,7 +703,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   }
   const syncControls = (b: Built) => {
     controls.enableRotate = !b.S.locked && view === '3d'
-    controls.enablePan = !b.S.locked
+    controls.enablePan = false // 中心點固定：任何層級都不能把圖拖走，只能旋轉、縮放、切換視角
   }
   const flyScene = (b: Built, dur = 950) => {
     const frame = viewFrame(b, view)
@@ -711,7 +713,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   const ws = host.closest('.cone-workspace')
   const dockMo = new MutationObserver(() => { if (cur && !tween && !down) flyScene(cur, 500) })
   if (ws) dockMo.observe(ws, { attributes: true, attributeFilter: ['data-map-docked'] })
-  const install = (b: Built) => { cur = b; scene.add(b.group); b.hot(hover ?? ext) }
+  const install = (b: Built) => { cur = b; scene.add(b.group); b.hot(hover ?? roseHot ?? ext) }
 
   // 螢幕空間挑選
   const v = new THREE.Vector3()
@@ -807,7 +809,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
     }
     const it = pickAt(e.clientX, e.clientY)
     const k = it ? it.d.n.key : null
-    if (k !== hover) { hover = k; cur?.hot(hover ?? ext) }
+    if (k !== hover) { hover = k; cur?.hot(hover ?? roseHot ?? ext) }
     el.style.cursor = it ? 'pointer' : 'grab'
     eng.handlers.hover(it ? { x: e.clientX, y: e.clientY, title: it.d.n.kind === 'meter' ? it.d.n.key : it.d.n.label, lines: it.d.n.info, color: RADIAL_COLORS[it.d.n.health] } : null)
   }
@@ -852,7 +854,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   }
   const onUp = (e: PointerEvent) => finish(e, true)
   const onCancel = (e: PointerEvent) => finish(e, false)
-  const onLeave = () => { hover = null; cur?.hot(ext); eng.handlers.hover(null) }
+  const onLeave = () => { hover = null; cur?.hot(roseHot ?? ext); eng.handlers.hover(null) }
   const onWheel = (e: WheelEvent) => {
     if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
     e.preventDefault(); e.stopImmediatePropagation()
@@ -864,6 +866,29 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   el.addEventListener('pointercancel', onCancel); el.addEventListener('lostpointercapture', onCancel); el.addEventListener('pointerleave', onLeave)
   el.addEventListener('wheel', onWheel, { capture: true, passive: false })
 
+  // 左邊排行圖滑過的列：大圖同一個節點亮起
+  const onRoseHot = (e: Event) => { roseHot = (e as CustomEvent<string | null>).detail; cur?.hot(hover ?? roseHot ?? ext) }
+  window.addEventListener('ops-rose-hot', onRoseHot)
+  // 把大圖的方向告訴左邊的排行圖：每個節點在畫面上的方位角（前方＝畫面下方）與目前焦點
+  let lastSig = ''
+  const publishOrient = () => {
+    if (!cur) return
+    const off = camera.position.clone().sub(controls.target)
+    const yaw = Math.atan2(off.x, off.z), cy = Math.cos(yaw), sy = Math.sin(yaw)
+    const c = cur.items.get(cur.S.center.key)?.end ?? new THREE.Vector3()
+    const angles: { key: string; label: string; a: number }[] = []
+    for (const [key, it] of cur.items) {
+      if (key === cur.S.center.key) continue
+      const x = it.end.x - c.x, z = it.end.z - c.z
+      if (Math.hypot(x, z) < 1e-3) continue
+      angles.push({ key, label: it.d.n.label, a: Math.atan2(x * sy + z * cy, x * cy - z * sy) })
+    }
+    const focus = hover ?? ext
+    const sig = `${cur.S.key}|${yaw.toFixed(3)}|${focus}|${angles.length}`
+    if (sig === lastSig) return
+    lastSig = sig
+    window.dispatchEvent(new CustomEvent('ops-drill-orient', { detail: { scene: cur.S.key, angles, focus } }))
+  }
   let raf = 0
   const loop = () => {
     raf = requestAnimationFrame(loop)
@@ -887,6 +912,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
     fog.near = d * 1.05; fog.far = d * 2.6
     controls.update()
     renderer.render(scene, camera)
+    publishOrient()
     for (const b of [cur, ...outgoing]) {
       if (!b) continue
       for (const it of b.items.values()) {
@@ -980,9 +1006,11 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
       syncControls(cur)
       easeTilt(viewFrame(cur, dim, Math.atan2(direction.x, direction.z)), 560)
     },
-    setHot(key) { ext = key; cur?.hot(hover ?? ext) },
+    setHot(key) { ext = key; cur?.hot(hover ?? roseHot ?? ext) },
     recenter() { if (cur) flyScene(cur, 700) },
     destroy() {
+      window.dispatchEvent(new CustomEvent('ops-drill-orient', { detail: null }))
+      window.removeEventListener('ops-rose-hot', onRoseHot)
       cancelAnimationFrame(raf); ro.disconnect(); dockMo.disconnect(); controls.dispose()
       el.removeEventListener('pointermove', onMove); el.removeEventListener('pointerdown', onDown, true); el.removeEventListener('pointerup', onUp)
       el.removeEventListener('pointercancel', onCancel); el.removeEventListener('lostpointercapture', onCancel); el.removeEventListener('pointerleave', onLeave)
