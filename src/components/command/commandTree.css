@@ -693,19 +693,14 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-workspace[data-map-docked="right"] .cone-level-dock { left: 12px; right: calc(var(--map-dock-w) + 24px); width: auto !important; max-width: none; }
 .cone-meter-dial { z-index: 20 !important; }
 .cone-workspace[data-map-docked="left"] .cone-level-dock { right: 384px; }
-/* 電表層：路徑分成轉盤左右兩段（左三格、右兩格），中間空出轉盤，橫線從轉盤後面穿過 */
-.cone-level-dock[data-split] .cone-level-timeline ol {
-  display: grid;
-  grid-template-columns: repeat(3, calc(var(--dial-l) / 3)) calc(var(--dial-r) - var(--dial-l)) repeat(2, 1fr);
+/* 電表層：滾輪就是「電表」那一格——移到層級路徑最右端，前四格排在左邊，橫線一路接進滾輪 */
+.cone-meter-dial[data-at-end] { left: var(--dial-x) !important; translate: 0 !important; --tw-translate-x: 0 !important; transform: none !important; }
+.cone-level-dock[data-dial-end] .cone-level-timeline ol {
+  display: grid; grid-template-columns: repeat(4, calc((100% - var(--dial-w)) / 4)) var(--dial-w);
 }
-.cone-level-dock[data-split] .cone-level-timeline li:nth-child(4) { grid-column: 5; }
-.cone-level-dock[data-split] .cone-level-timeline li:nth-child(5) { grid-column: 6; }
-.cone-level-dock[data-split] .cone-level-timeline ol::before { right: calc((100% - var(--dial-r)) / 2 - 7.5px); }
-.cone-level-dock[data-split] .cone-level-marker { display: none; }
-.cone-level-dock[data-split] li[aria-current] .cone-level-dot {
-  width: 13px; height: 13px; margin-left: 1px; margin-top: -1px; border: 0; background: var(--cone-level-color);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cone-level-color) 25%, transparent);
-}
+.cone-level-dock[data-dial-end] .cone-level-timeline li:nth-child(5) { visibility: hidden; }
+.cone-level-dock[data-dial-end] .cone-level-timeline ol::before { right: calc(var(--dial-w) / 2); }
+.cone-level-dock[data-dial-end] .cone-level-marker { display: none; }
 
 /* Keep the plot and the information column in separate areas of the same surface. */
 .cone-stage {

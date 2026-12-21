@@ -111,23 +111,24 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
     const t = setInterval(fit, 800)
     return () => { ro.disconnect(); mo.disconnect(); clearInterval(t) }
   }, [pinMap])
-  // 電表層：層級路徑在轉盤處讓開，左邊排前三格、右邊排 DCU 與電表，橫線從轉盤後面穿過
+  // 電表層：滾輪就是電表，移到層級路徑最右端取代「電表」那一格，橫線一路接進滾輪
   useEffect(() => {
     const ws = wsRef.current
     if (!ws) return
-    const split = () => {
+    const place = () => {
       const dock = ws.querySelector<HTMLElement>('.cone-level-dock'), dial = ws.querySelector<HTMLElement>('.cone-meter-dial')
       if (!dock) return
-      if (!dial) { if (dock.dataset.split) { delete dock.dataset.split } return }
-      const d = dock.getBoundingClientRect(), r = dial.getBoundingClientRect()
-      const l = Math.round(r.left - d.left - 8), rr = Math.round(r.right - d.left + 8)
-      if (l < 120 || rr > d.width - 120) { delete dock.dataset.split; return }
-      dock.dataset.split = 'true'
-      dock.style.setProperty('--dial-l', `${l}px`)
-      dock.style.setProperty('--dial-r', `${rr}px`)
+      if (!dial) { delete dock.dataset.dialEnd; return }
+      const parent = (dial.offsetParent as HTMLElement | null) ?? ws
+      const d = dock.getBoundingClientRect(), p = parent.getBoundingClientRect(), w = dial.offsetWidth
+      if (d.width - w < 320) { delete dock.dataset.dialEnd; dial.style.removeProperty('--dial-x'); delete dial.dataset.atEnd; return }
+      dial.style.setProperty('--dial-x', `${Math.round(d.right - p.left - w)}px`)
+      dial.dataset.atEnd = 'true'
+      dock.dataset.dialEnd = 'true'
+      dock.style.setProperty('--dial-w', `${w}px`)
     }
-    split()
-    const t = setInterval(split, 400)
+    place()
+    const t = setInterval(place, 400)
     return () => clearInterval(t)
   }, [])
   const tool = (id: Pop, icon: ReactNode, text: string) => (

@@ -70,7 +70,7 @@ export function CommandCenter() {
 function CommandCenterBody() {
   const [sel, setSel] = useState<Selection>(EMPTY)
   const [ver, setVer] = useState<Version>('ops') // 2026-12-07 起以操作版為主要展示
-  const [mode, setMode] = useState<ViewMode>('cone')
+  const [mode, setMode] = useState<ViewMode>('drill') // 一開始先打開立體鑽取
   const [dim, setDim] = useState<DrillDim>('3d')
   const [cone, setCone] = useState<ConeOpt>(DEFAULT_CONE)
   const ops = ver === 'ops'
@@ -81,10 +81,9 @@ function CommandCenterBody() {
   const issuePoster = isCone && cone.issueOnly
   const switchVer = (v: Version) => {
     setVer(v)
-    if (v === 'ops') setMode('cone')
+    if (v === 'ops') setMode('drill')
     else if (ver === 'ops' || (v === 'show' && mode === 'priority')) setMode('panorama')
     clearHighlights()
-    if (v === 'ops') setSel((s) => coneIssueSelection(s, cone))
   }
   const modes = ver === 'ops' ? OPS_MODES : showcase ? SHOWCASE_MODES : SHOW_MODES
   const [hover, setHover] = useState<HoverInfo | null>(null)
