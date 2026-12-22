@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { ArrowLeft, ChevronDown, CircleDot, Crosshair, Orbit, X } from 'lucide-react'
+import { ArrowLeft, CircleDot, Crosshair, Orbit, X } from 'lucide-react'
 import { geoCentroid, geoMercator } from 'd3-geo'
 import { dcuById, type Dcu } from '@/data/dcuFleet'
 import { countiesGeoAll, type GeoFeature } from '@/data/geo/geo'
@@ -22,7 +22,9 @@ import { officesOfCity, type Health, type Selection } from '@/data/commandCenter
 import { CC, RADIAL_COLORS } from './ccTheme'
 import { OpsSideInfo, OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
+import { TierFilter } from './TierFilter'
 import { createOutwardLabelLayout } from './outwardLabels'
+import { AI_DIM, aiLit, useAiFocus, type AiFocus } from './aiFocus'
 import { fitChartWidth } from './fitChartWidth'
 import { childrenOf, CrossCard, dcuNode, discTex, MeterDial, pathOf, whereOf, type ConeDial, type TN } from './OpsCone3D'
 import type { HoverInfo } from './types'
@@ -293,6 +295,8 @@ interface Item {
   cur: THREE.Vector3; from: THREE.Vector3; end: THREE.Vector3
   delay: number; born: boolean; arc?: { a0: number; da: number; R: number }
   alpha: number; top: number
+  /** AI Agent 焦點以外的點：平順淡到 AI_DIM */
+  dim: number
   /** 新長出來的節點由小變大 */
   scale: number
 }
@@ -374,6 +378,8 @@ interface Built {
   fade: (now: number, to: number, dur: number, keep?: string) => void
   collapse: (now: number, dur: number) => void
   hot: (key: string | null) => void
+  /** AI Agent 圖表點選：只留這幾個點，其他透明化 */
+  light: (focus: AiFocus | null) => void
   posOf: (key: string) => THREE.Vector3 | undefined
   /** 立體地圖的縣市塊（射線點選） */
   pickables: THREE.Object3D[]
@@ -479,17 +485,17 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
         from = pp2 ? pp2.clone() : end.clone()
       }
     }
-    items.set(d.n.key, { d, obj, label, badge, mats, base, cur: from.clone(), from, end, delay, born, arc, alpha: 1, top, scale: born ? 0.1 : 1 })
+    items.set(d.n.key, { d, obj, label, badge, mats, base, cur: from.clone(), from, end, delay, born, arc, alpha: 1, dim: 1, top, scale: born ? 0.1 : 1 })
   }
 
   // 連線
   const tree = S.links.filter((l) => l.kind === 'tree' || l.kind === 'grand')
   const cols: number[] = []
   const c = new THREE.Color()
-  for (const l of tree) { c.set(l.alarm ? '#ef4444' : l.kind === 'grand' ? '#b3bcc8' : '#8794a6'); cols.push(c.r, c.g, c.b, c.r, c.g, c.b) }
+  for (const l of tree) { c.set(l.alarm ? '#ef4444' : l.kind === 'grand' ? '#b3bcc8' : '#8794a6'); cols.push(c.r, c.g, c.b, 1, c.r, c.g, c.b, 1) }
   const treeGeo = new THREE.BufferGeometry()
   treeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(tree.length * 6), 3))
-  treeGeo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3))
+  treeGeo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 4))
   const treeMat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.7, depthWrite: false })
   const treeLines = new THREE.LineSegments(treeGeo, treeMat); treeLines.frustumCulled = false; group.add(treeLines)
   const crossSets = (['actual', 'owner'] as const).map((k) => {
@@ -512,6 +518,12 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
       g.attributes.position.needsUpdate = true; g.computeBoundingSphere()
     }
     fill(tree, treeGeo)
+    const col = treeGeo.attributes.color as THREE.BufferAttribute
+    tree.forEach((l, i) => {
+      const a = items.get(l.b)?.dim ?? 1
+      if (col.getW(i * 2) === a) return
+      col.setW(i * 2, a); col.setW(i * 2 + 1, a); col.needsUpdate = true
+    })
     crossSets.forEach((x) => { fill(x.ls, x.g); if (x.dashed) x.o.computeLineDistances() })
   }
 
@@ -521,6 +533,12 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
   let fadeA = { from: enter === 'fadeIn' ? 0 : 1, to: 1, t0: 0, dur: enter === 'fadeIn' ? 650 : 0, keep: (keep ?? undefined) as string | undefined, started: false }
   let collapseAt: { t0: number; dur: number } | null = null
   let hotKey: string | null = null
+  /** null＝不淡化；子節點在焦點內時，它的孫節點一起留著 */
+  let lit: Set<string> | null = null
+  // 中心柱半透明，不擋住後面的焦點
+  const dimOf = (key: string) => !lit || lit.has(key) ? 1 : key === S.center.key ? 0.35 : AI_DIM
+  const ease = (from: number, to: number) => Math.abs(to - from) < 0.005 ? to : from + (to - from) * 0.18
+  const mapDim = new Map<object, number>()
   const moving = enter === 'burst' || enter === 'morph'
 
   const apply = (it: Item, alpha: number, flatness: number) => {
@@ -528,7 +546,7 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
     const pos = it.obj.position.copy(it.cur)
     pos.y *= 1 - flatness
     it.obj.scale.setScalar(sc * it.scale)
-    it.mats.forEach((m, i) => { m.opacity = it.base[i] * alpha })
+    it.mats.forEach((m, i) => { m.opacity = it.base[i] * alpha * it.dim })
     it.obj.visible = alpha > 0.01
     it.alpha = alpha
     it.label?.position.copy(pos)
@@ -547,6 +565,7 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
     // 收合（往上一層時舊場景縮回中心）
     const ck = collapseAt ? Math.min(1, (now - collapseAt.t0) / collapseAt.dur) : 0
     for (const it of items.values()) {
+      it.dim = ease(it.dim, dimOf(it.d.n.key))
       if (collapseAt) {
         it.cur.lerpVectors(it.from, new THREE.Vector3(), easeInOut(ck))
       } else if (moving) {
@@ -572,12 +591,15 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
         const k = 0.04 + 0.96 * rise * (collapseAt ? 1 - ck : 1)
         m.mesh.scale.z = k
         for (const line of m.mesh.userData.lines as THREE.Object3D[]) line.position.y = line.userData.top * k
-        m.fade.forEach((mt, i) => { mt.opacity = m.base[i] * a })
+        const md = ease(mapDim.get(m) ?? 1, !lit || (m.key && lit.has(m.key)) ? 1 : AI_DIM)
+        mapDim.set(m, md)
+        m.fade.forEach((mt, i) => { mt.opacity = m.base[i] * a * md })
         m.mesh.visible = a > 0.01
       }
     }
     if (collapseAt && ck < 1) busy = true
-    lineMats.forEach((m, i) => { m.opacity = lineBase[i] * sceneA * (collapseAt ? 1 - ck : 1) })
+    // 跨台連線（treeMat 以外）在有焦點時整組淡化；樹狀連線逐條跟著節點
+    lineMats.forEach((m, i) => { m.opacity = lineBase[i] * sceneA * (collapseAt ? 1 - ck : 1) * (lit && i > 0 ? AI_DIM : 1) })
     writeLines()
     return busy
   }
@@ -592,6 +614,10 @@ function buildScene(S: DScene, offset: THREE.Vector3, enter: Enter, prev: Map<st
     hot(key) {
       hotKey = key
       for (const m of mapParts) m.top.emissiveIntensity = m.key && m.key === key ? SELF_LIT + 0.3 : SELF_LIT
+    },
+    light(focus) {
+      lit = aiLit(focus, S.nodes.filter((d) => d.role !== 'center').map((d) => ({ key: d.n.key, label: d.n.label })))
+      if (lit) for (const d of S.nodes) if (d.role === 'grand' && d.par && lit.has(d.par)) lit.add(d.n.key)
     },
     pickables,
     posOf(key) { return items.get(key)?.cur },
@@ -618,6 +644,7 @@ interface Engine {
   setScene: (S: DScene) => void
   setView: (dim: DrillDim) => void
   setHot: (key: string | null) => void
+  setAi: (focus: AiFocus | null) => void
   recenter: () => void
   destroy: () => void
 }
@@ -726,7 +753,8 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   const ws = host.closest('.cone-workspace')
   const dockMo = new MutationObserver(() => { if (cur && !tween && !down) flyScene(cur, 500) })
   if (ws) dockMo.observe(ws, { attributes: true, attributeFilter: ['data-map-docked'] })
-  const install = (b: Built) => { cur = b; scene.add(b.group); b.hot(hover ?? roseHot ?? ext) }
+  let aiFocus: AiFocus | null = null
+  const install = (b: Built) => { cur = b; scene.add(b.group); b.hot(hover ?? roseHot ?? ext); b.light(aiFocus) }
 
   // 螢幕空間挑選
   const v = new THREE.Vector3()
@@ -949,7 +977,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
         if (!it.label && !it.badge) continue
         v.copy(it.obj.position).add(b.offset)
         const ff = Math.min(1, Math.max(0, (camera.position.distanceTo(v) - fog.near) / (fog.far - fog.near)))
-        const o = String(it.alpha * (1 - ff * 0.85))
+        const o = String(it.alpha * (it.d.role === 'center' ? 1 : it.dim) * (1 - ff * 0.85))
         if (it.label) {
           const parent = it.d.par ? b.items.get(it.d.par) : undefined
           labelOrigin.copy(b.offset)
@@ -1038,6 +1066,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
       easeTilt(frame, 560)
     },
     setHot(key) { ext = key; cur?.hot(hover ?? roseHot ?? ext) },
+    setAi(focus) { aiFocus = focus; cur?.light(focus) },
     recenter() { if (cur) flyScene(cur, 700) },
     destroy() {
       window.dispatchEvent(new CustomEvent('ops-drill-orient', { detail: null }))
@@ -1084,6 +1113,8 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
   useEffect(() => { eng.current?.setScene(S) }, [S])
   useEffect(() => { eng.current?.setView(dim) }, [dim])
   useEffect(() => { eng.current?.setHot(hoverCity ?? null) }, [hoverCity])
+  const aiFocus = useAiFocus((s) => s.focus)
+  useEffect(() => { eng.current?.setAi(aiFocus) }, [aiFocus])
 
   // 電表轉盤：←→／滾輪／按鈕
   const dial = S.dial
@@ -1150,6 +1181,8 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
   return (
     <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs} back={back}
       help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回。</p><p>按住左鍵，探索往下拖到俯視，俯視往上拖回探索。也可用視角按鈕切換。</p><p>左右拖曳或用觸控板兩指左右滑可旋轉；右鍵拖曳可調整視角；滾輪可在限制範圍內縮放。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
+      legend={<DrillLegend root={S.key === 'root'} />}
+      filters={<TierFilter tiers={tiers} options={TIERS} onChange={setTiers} />}
       camera={<SlidingMenu label="立體鑽取視角" className="cone-view-switch">
         <button type="button" data-menu-item="" aria-pressed={dim === '3d'} onClick={() => onDim('3d')}><Orbit size={14} />探索</button>
         <button type="button" data-menu-item="" aria-pressed={dim === '2d'} onClick={() => onDim('2d')}><CircleDot size={14} />俯視</button>
@@ -1158,7 +1191,8 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
         aria-label="回到預設視角" className="cone-tool"><Crosshair size={15} /></button>}>
       <style>{LABEL_CSS}</style>
       <div ref={wrapRef} className="ops-drill-canvas ops-chart-viewport absolute inset-0" />
-      <Legend tiers={tiers} onTiers={setTiers} root={S.key === 'root'} hasDial={!!dial} />
+      {/* 窄畫面有轉盤時，工具列位置靠這個標記判斷（見 commandTree.css） */}
+      {dial && <span hidden className="cone-filters-dial" />}
 
       {/* 旁欄：比照立體樹 1.0 的視窗系統——大標、行政區、跨台連線、指標排成一欄；地圖與排行會自動換到另一側 */}
       {where && (
@@ -1185,32 +1219,18 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
   )
 }
 
-function Legend({ tiers, onTiers, root, hasDial }: { tiers: Record<Health, boolean>; onTiers: (t: Record<Health, boolean>) => void; root: boolean; hasDial: boolean }) {
-  const TIERS: [Health, string][] = [['normal', '≥ 97%'], ['warn', '90–97%'], ['alert', '< 90%'], ['off', '斷線'], ['none', '停用']]
-  const row = 'flex items-center gap-2 whitespace-nowrap h-5'
+const TIERS: [Health, string][] = [['normal', '≥ 97%'], ['warn', '90–97%'], ['alert', '< 90%'], ['off', '斷線'], ['none', '停用']]
+
+function DrillLegend({ root }: { root: boolean }) {
+  const row = 'flex items-center gap-2 h-5'
   return (
-    <div className={`cone-filters${hasDial ? ' cone-filters-dial' : ''}`}>
-      <div className="ops-sec-title mt-1.5 mb-1">連線分級</div>
-      <SlidingMenu label="連線分級篩選" className="cc-slider-grid cc-slider-multiple cone-filter-tiers" hoverOnly>
-        {TIERS.map(([h, t]) => {
-          const on = tiers[h]
-          return (
-            <button key={h} type="button" data-menu-item="" aria-pressed={on} onClick={() => onTiers({ ...tiers, [h]: !on })} className={row + ' px-1.5 text-left'}>
-              <i className="w-2.5 h-2.5 rounded-sm" style={{ background: RADIAL_COLORS[h] }} />{t}
-              {!on && <span className="cc-menu-meta ml-auto text-[10px]">隱藏</span>}
-            </button>
-          )
-        })}
-      </SlidingMenu>
-      <details className="cone-legend" open>
-        <summary>圖例 <ChevronDown size={13} /></summary>
-        {root
-          ? <div className={row}><i className="w-3 h-3 rounded-full" style={{ background: RADIAL_COLORS.normal }} />縣市（顏色＝狀態，高度＝斷線 DCU 數）</div>
-          : <div className={row}><span className="flex items-end gap-[2px] h-3"><i className="w-1.5 h-1.5 rounded-[1px]" style={{ background: RADIAL_COLORS.normal }} /><i className="w-1.5 h-3 rounded-[1px]" style={{ background: RADIAL_COLORS.warn }} /></span>區處／DCU（柱高＝電表數）</div>}
-        <div className={row}><i className="w-3 h-3 rounded-full border-2 bg-white" style={{ borderColor: RADIAL_COLORS.normal }} />電表</div>
-        <div className={row}><span className="dr-badge" style={{ position: 'static', transform: 'none' }}>3</span>底下斷線數</div>
-        <div className={row}><i className="w-4 h-[2px]" style={{ background: CROSS }} />跨台連線</div>
-      </details>
+    <div className="ops-legend-list">
+      {root
+        ? <div className={row}><i className="w-3 h-3 rounded-full" style={{ background: RADIAL_COLORS.normal }} />縣市（顏色＝狀態，高度＝斷線 DCU 數）</div>
+        : <div className={row}><span className="flex items-end gap-[2px] h-3"><i className="w-1.5 h-1.5 rounded-[1px]" style={{ background: RADIAL_COLORS.normal }} /><i className="w-1.5 h-3 rounded-[1px]" style={{ background: RADIAL_COLORS.warn }} /></span>區處／DCU（柱高＝電表數）</div>}
+      <div className={row}><i className="w-3 h-3 rounded-full border-2 bg-white" style={{ borderColor: RADIAL_COLORS.normal }} />電表</div>
+      <div className={row}><span className="dr-badge" style={{ position: 'static', transform: 'none' }}>3</span>底下斷線數</div>
+      <div className={row}><i className="w-4 h-[2px]" style={{ background: CROSS }} />跨台連線</div>
     </div>
   )
 }

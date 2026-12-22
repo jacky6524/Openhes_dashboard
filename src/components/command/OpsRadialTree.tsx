@@ -10,7 +10,9 @@ import { dcuById } from '@/data/dcuFleet'
 import { officeLabel, officesOfCity, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS, STATUS_TEXT } from './ccTheme'
 import { OpsSideInfo, OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
+import { AI_DIM, aiLit, useAiFocus } from './aiFocus'
 import { SlidingMenu } from './SlidingMenu'
+import { TierFilter } from './TierFilter'
 import { childrenOf, CrossCard, dcuNode, DEFAULT_CONE, dialMid, MeterDial, pathOf, type ConeDial, type ConeOpt, type TN } from './OpsCone3D'
 import { TIER_LABEL } from './OpsTree'
 
@@ -52,6 +54,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
   const F = path[path.length - 1]
   // 選到電表時，圖仍畫它所屬 DCU 的那一圈，電表以藍色標出
   const center = F.kind === 'meter' ? path[path.length - 2] : F
+  const aiFocus = useAiFocus((s) => s.focus)
   const focusKey = F.kind === 'meter' ? F.key : null
   const isIssue = (c: TN) => (opt.issues.offline && (c.health === 'off' || c.health === 'alert' || (c.bad ?? 0) > 0)) || (opt.issues.inbound && c.cross?.dir === 'in')
   const all = useMemo(() => childrenOf(center, sel).filter((c) => c.key === focusKey || (opt.issueOnly ? isIssue(c) : opt.tiers[c.health])),
@@ -205,6 +208,8 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
 
   const labelSpecs: { c: TN; i: number; x: number; y: number; anchor: 'start' | 'end' | 'middle'; size: number; focus: boolean }[] = []
   let focusTip: [number, number] | null = null, focusA = 0, focusR = 0
+  // AI Agent 圖表點選時：其他扇形與標籤透明化
+  const ai = aiLit(aiFocus, items.map(({ c }) => c)), aiDim = (k: string) => !ai || ai.has(k) ? 1 : AI_DIM
   const wedges = items.map(({ c, i, aa }) => {
     const focus = c.key === focusKey, col = focus ? BLUE : RADIAL_COLORS[c.health]
     // 選中的電表：藍色、寬度不變（不蓋到旁邊）、只往外拉長，一眼凸顯
@@ -235,7 +240,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
     const y0 = ground ? ly + fs * 1.1 : ly + lerp(cs > 0.5 ? -fs * 1.2 : cs < -0.5 ? fs * 0.9 : -fs * 0.15, -fs * 1.6, t)
     labelSpecs.push({ c, i, x: lx, y: y0, anchor, size: focus ? fs * 1.3 : fs, focus })
     return (
-      <g key={c.key} className={focus ? 'rt-wedge rt-focus' : 'rt-wedge'} opacity={grow(i)} transform={grow(i) < 1 ? `scale(${0.2 + 0.8 * grow(i)})` : undefined}
+      <g key={c.key} className={focus ? 'rt-wedge rt-focus' : 'rt-wedge'} opacity={grow(i) * aiDim(c.key)} transform={grow(i) < 1 ? `scale(${0.2 + 0.8 * grow(i)})` : undefined}
         onPointerMove={(e) => !drag.current && setTip({ x: e.clientX, y: e.clientY, c })} onPointerLeave={() => setTip(null)}
         onClick={() => { if (moved.current) return; setTip(null); onPick(focus ? { meterId: null } : c.pick) }}>
         {walls}
@@ -248,7 +253,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
   const labels = labelSpecs.map((L) => {
     const name = L.c.label, val = valueOf(L.c), vs = bad(L.c) ? L.size * 1.25 : L.size * 0.92
     return (
-      <text key={L.c.key} x={L.x} y={L.y} fontSize={L.size} textAnchor={L.anchor} className="rt-label" opacity={fadeIn(L.i)}>
+      <text key={L.c.key} x={L.x} y={L.y} fontSize={L.size} textAnchor={L.anchor} className="rt-label" opacity={fadeIn(L.i) * aiDim(L.c.key)}>
         <tspan x={L.x} fontWeight={600} fill={L.focus ? BLUE : CC.text}>{name}</tspan>
         <tspan x={L.x} dy={L.size * (bad(L.c) ? 1.3 : 1.15)} fontSize={vs} fontWeight={bad(L.c) ? 700 : 400} fill={L.focus ? BLUE : L.c.cross ? '#7c3aed' : STATUS_TEXT[L.c.health]}>{val}</tspan>
       </text>
@@ -332,6 +337,13 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
         <p>左右拖曳（或觸控板左右滑、方向鍵 ←→）：整圈旋轉，放開後慢慢停下。</p><p>上下拖曳或滾輪：在俯視與探索之間連續傾斜，越立起來，斷線越多的扇形越高。</p>
         <p>放大縮小：觸控板雙指捏合、按住 Ctrl／⌘ 滾輪（以游標為中心），或右下 −／＋、鍵盤 +／−；按百分比或 0 還原。</p>
         <p>點扇形往下一層；點中心藍點、左上「回」或 Esc 回上一層。</p></div>}
+      legend={<div className="ops-legend-list">
+        {([['normal', '≥ 97%'], ['warn', '90–97%'], ['alert', '< 90%／斷線']] as const).map(([k, t]) => (
+          <span key={k} className="flex items-center gap-2"><i className="inline-block w-3 h-[9px]" style={{ background: RADIAL_COLORS[k] }} />{t}</span>
+        ))}
+        <span>扇形長度＝電表數・探索時越高＝斷線越多</span>
+      </div>}
+      filters={<RadialFilters opt={opt} onChange={onChange} shown={all.length} />}
       camera={<SlidingMenu label="立體樹 2.0 視角" className="cone-view-switch">
         <button type="button" data-menu-item="" aria-pressed={above} onClick={() => { anim.current.tiltTo = 1 }}><Orbit size={14} />探索</button>
         <button type="button" data-menu-item="" aria-pressed={!above} onClick={() => { anim.current.tiltTo = 0 }}><CircleDot size={14} />俯視</button>
@@ -404,14 +416,9 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
           {pathDcu && <CrossCard dcuId={pathDcu} onPick={onPick} className="cone-plain w-[380px] max-w-full" />}
         </OpsSideInfo>
       )}
-      <div className="rt-legend">
-        <span><i style={{ background: RADIAL_COLORS.normal }} />≥ 97%</span>
-        <span><i style={{ background: RADIAL_COLORS.warn }} />90–97%</span>
-        <span><i style={{ background: RADIAL_COLORS.alert }} />&lt; 90%／斷線</span>
-        <span className="rt-muted">扇形長度＝電表數・探索時越高＝斷線越多</span>
-      </div>
       {dial && <MeterDial dial={dial} onSpin={dialSpin} onPick={onPick} />}
-      <RadialFilters opt={opt} onChange={onChange} hasDial={!!dial} shown={all.length} />
+      {/* 窄畫面有轉盤時，工具列位置靠這個標記判斷（見 commandTree.css） */}
+      {dial && <span hidden className="cone-filters-dial" />}
       {tip && <div className="rt-tip" style={{ left: tip.x + 14, top: tip.y + 14 }}>
         <b>{nameOf(tip.c)}</b>{tip.c.info.slice(0, 2).map((s, i) => <span key={i}>{s}</span>)}
       </div>}
@@ -436,19 +443,16 @@ const CSS = `
 .rt-filter-foot b { color: var(--cc-text); }
 .rt-filter-foot button { color: var(--cc-accent); }
 .rt-center:hover { filter: brightness(1.15); }
-.rt-muted { color: var(--cc-sub); }
-.rt-legend { position: absolute; left: 12px; bottom: 112px; z-index: 4; max-width: 520px; align-items: center; column-gap: 14px; row-gap: 4px; display: flex; flex-wrap: wrap; gap: 14px; font-size: var(--ops-type-detail); color: var(--cc-sub); }
-.rt-legend i { display: inline-block; width: 12px; height: 9px; margin-right: 5px; vertical-align: -1px; }
 .rt-tip { position: fixed; z-index: 50; pointer-events: none; display: flex; flex-direction: column; gap: 2px; padding: 9px 12px; border-radius: 8px; background: #1f2329; color: #fff; font-size: var(--ops-type-body); max-width: 280px; }
 .rt-tip b { font-size: var(--ops-type-section); }
 `
 
 /** 篩選：顯示全部（依連線分級）或只看問題（斷線、它台連入）。跟 1.0 共用條件 */
-function RadialFilters({ opt, onChange, hasDial, shown }: { opt: ConeOpt; onChange: (o: ConeOpt) => void; hasDial: boolean; shown: number }) {
+function RadialFilters({ opt, onChange, shown }: { opt: ConeOpt; onChange: (o: ConeOpt) => void; shown: number }) {
   const tiers: [TN['health'], string][] = [...TIER_LABEL, ['none', '停用']]
   const changed = opt.issueOnly || tiers.some(([k]) => !opt.tiers[k])
   return (
-    <div className={`cone-filters${hasDial ? ' cone-filters-dial' : ''}`}>
+    <>
       <SlidingMenu label="顯示範圍" className="cone-scope-menu">
         <button type="button" data-menu-item="" aria-pressed={!opt.issueOnly} onClick={() => onChange({ ...opt, issueOnly: false })}>全部</button>
         <button type="button" data-menu-item="" aria-pressed={opt.issueOnly} onClick={() => onChange({ ...opt, issueOnly: true })}>只看問題</button>
@@ -463,18 +467,12 @@ function RadialFilters({ opt, onChange, hasDial, shown }: { opt: ConeOpt; onChan
           ))}
         </SlidingMenu>
       ) : (
-        <SlidingMenu label="連線分級篩選" className="cc-slider-grid cc-slider-multiple cone-filter-tiers" hoverOnly>
-          {tiers.map(([key, name]) => (
-            <button key={key} type="button" data-menu-item="" aria-pressed={opt.tiers[key]} onClick={() => onChange({ ...opt, tiers: { ...opt.tiers, [key]: !opt.tiers[key] } })}>
-              <i style={{ background: RADIAL_COLORS[key] }} />{name}
-            </button>
-          ))}
-        </SlidingMenu>
+        <TierFilter tiers={opt.tiers} options={tiers} onChange={(next) => onChange({ ...opt, tiers: next })} />
       )}
       <div className="rt-filter-foot">
         <span>目前顯示 <b className="cc-num">{shown}</b> 個</span>
         {changed && <button type="button" onClick={() => onChange({ ...opt, tiers: DEFAULT_CONE.tiers, issueOnly: false, issues: DEFAULT_CONE.issues })}>重設</button>}
       </div>
-    </div>
+    </>
   )
 }

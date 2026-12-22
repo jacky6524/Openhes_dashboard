@@ -17,14 +17,16 @@ import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRe
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js'
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js'
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js'
-import { ChevronDown, ChevronLeft, ChevronRight, CircleDot, Crosshair, Orbit, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CircleDot, Crosshair, Orbit, X } from 'lucide-react'
 import { DCUS, cityStats, dcuById, meterById, metersExpectedAll, metersExpectedOf, metersOfDcu, type Dcu, type Meter } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { dcuHealth, meterHealth, officeLabel, officesOfCity, type Health, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS, STATUS, STATUS_TEXT } from './ccTheme'
 import { OpsSideInfo, OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
+import { TierFilter } from './TierFilter'
 import { createOutwardLabelLayout } from './outwardLabels'
+import { AI_DIM, aiLit, useAiFocus, type AiFocus } from './aiFocus'
 import { fitChartWidth } from './fitChartWidth'
 import { TIER, TIER_LABEL } from './OpsTree'
 import type { HoverInfo } from './types'
@@ -503,8 +505,10 @@ const mixBg = (c: string, k: number) => '#' + new THREE.Color(c).lerp(new THREE.
 interface Built {
   group: THREE.Group; anim: ((t: number) => void)[]; pickables: PN[]; mats: LineMaterial[]
   contextPoints: Set<THREE.Vector3>
-  labels: { object: CSS2DObject; radius: number; context: boolean; origin?: THREE.Vector3 }[]
+  labels: { key: string; dim: number; object: CSS2DObject; radius: number; context: boolean; origin?: THREE.Vector3 }[]
   styleView: (view: ConeView) => void
+  /** AI Agent 圖表點選：只留這幾個點，其他透明化 */
+  light: (focus: AiFocus | null) => void
   /** 收放動畫：回傳 false 表示播完 */
   step: (now: number) => boolean
 }
@@ -580,9 +584,12 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
       group.add(guide)
     }
   }
+  let curView: ConeView = 'explore'
   const styleView = (view: ConeView) => {
+    curView = view
     guideMat.opacity = view === 'top' ? 0.5 : 0.18
     for (const { material, opacity } of contextMats) material.opacity = opacity * (view === 'top' ? 0.22 : 1)
+    paintLit()
   }
   // 同一個 key 可能同時有本體和淡化的副本；標籤方向要以本體為準，所以本體優先、不被副本蓋掉
   const byKey = new Map<string, PN>()
@@ -629,6 +636,8 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
       s.scale.setScalar(0.95); s.renderOrder = 2; group.add(s); dots.push({ s, l })
     }
   }
+  const lineSets: { links: PL[]; col: number[]; geo: LineSegmentsGeometry }[] = []
+  const crossMats: LineMaterial[] = []
   const segsOf = (ls: { a: THREE.Vector3; b: THREE.Vector3 }[]) => () => { const o: number[] = []; for (const l of ls) o.push(l.a.x, l.a.y, l.a.z, l.b.x, l.b.y, l.b.z); return o }
   const updaters: ((final: boolean) => void)[] = []
   for (const g of groups.values()) {
@@ -636,6 +645,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
     if (g.context) addContext(m)
     const { ls, update } = liveLines(segsOf(g.links), m, false)
     ls.geometry.setColors(g.col)
+    lineSets.push({ links: g.links, col: g.col, geo: ls.geometry })
     group.add(ls); updaters.push(update)
   }
   pathLinks.forEach((links, index) => {
@@ -651,6 +661,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
     const xs = L.cross.filter((x) => x.kind === kind)
     if (!xs.length) continue
     const m = lineMat(kind === 'actual' ? { color: CROSS, linewidth: 2 } : { color: CROSS, linewidth: 1.6, dashed: true, dashSize: 1.1, gapSize: 0.9 })
+    m.transparent = true; crossMats.push(m)
     const { ls, update } = liveLines(segsOf(xs), m, kind === 'owner')
     ls.renderOrder = 1; group.add(ls); updaters.push(update)
   }
@@ -698,10 +709,35 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
       label.center.set(0.5, 0)
       label.renderOrder = p.focus ? 2 : p.path ? 1 : 0
       const origin = p.labelFrom ?? (p.par ? byKey.get(p.par)?.p ?? p.ring?.c : undefined)
-      group.add(label); labels.push({ object: label, radius: p.r + (p.labelPad ?? 0), context, origin })
+      group.add(label); labels.push({ dim: 1, key: n.key, object: label, radius: p.r + (p.labelPad ?? 0), context, origin })
     }
     follow.push({ p, s, extras, label, born, from, arc })
   }
+
+  // 焦點以外的點、標籤與連線淡化；目前所在的路徑保留
+  let lit: Set<string> | null = null
+  const dimOf = (p: PN | undefined) => !lit || !p || (p.path && !p.ghost) || lit.has(p.n.key) || (p.par && lit.has(p.par)) ? 1 : AI_DIM
+  const byPoint = new Map(L.nodes.map((p) => [p.p, p]))
+  const base = (context: boolean) => context && curView === 'top' ? 0.22 : 1
+  let painted = false
+  const paintLit = () => {
+    if (!lit && !painted) return
+    painted = !!lit
+    for (const f of follow) f.s.material.opacity = lit?.has(f.p.n.key) ? 1 : base(contextPoints.has(f.p.p)) * dimOf(f.p)
+    for (const d of dots) d.s.material.opacity = base(contextPoints.has(d.l.a)) * dimOf(byPoint.get(d.l.b))
+    for (const x of labels) { const p = byKey.get(x.key); x.dim = dimOf(p) }
+    for (const m of crossMats) m.opacity = lit ? AI_DIM : 1
+    for (const g of lineSets) {
+      const col = g.col.slice()
+      g.links.forEach((l, i) => {
+        const k = 1 - dimOf(byPoint.get(l.b))
+        if (!k) return
+        for (const o of [i * 6, i * 6 + 3]) { tmp.setRGB(col[o], col[o + 1], col[o + 2]).lerp(bgC, k); col[o] = tmp.r; col[o + 1] = tmp.g; col[o + 2] = tmp.b }
+      })
+      g.geo.setColors(col)
+    }
+  }
+  const light = (focus: AiFocus | null) => { lit = aiLit(focus, L.nodes.map((p) => ({ key: p.n.key, label: p.n.label }))); paintLit() }
 
   // 依動畫進度把所有東西擺到位
   const place = (k: number, final: boolean) => {
@@ -732,7 +768,7 @@ function buildContent(L: Layout, res: THREE.Vector2, prev: Map<string, THREE.Vec
     place(k, k >= 1)
     return k < 1
   }
-  return { group, anim, pickables: L.nodes, mats, contextPoints, labels, styleView, step }
+  return { group, anim, pickables: L.nodes, mats, contextPoints, labels, styleView, light, step }
 }
 
 /**
@@ -929,6 +965,8 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   }, [L, view, opt.issueOnly, opt.issues])
 
   useEffect(() => { eng.current?.setView(view) }, [view])
+  const aiFocus = useAiFocus((s) => s.focus)
+  useEffect(() => { eng.current?.setAi(aiFocus) }, [aiFocus])
   const pathDcu = L.path.find((x) => x.kind === 'dcu')?.key ?? null
 
   // 電表焦點保留平移與縮放，轉盤與方向鍵切換同一圈的電表。
@@ -979,7 +1017,8 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
     </div>
   )
   return (
-    <OpsWorkspace {...workspace} label="立體樹" onPick={onPick} help={<ConeHelp />}
+    <OpsWorkspace {...workspace} label="立體樹" onPick={onPick} help={<ConeHelp />} legend={<ConeLegend />}
+      filters={<ConeFilters opt={opt} onChange={onChange} meterScope={!!pathDcu} />}
       crumbs={L.path.map((node) => ({ ...node, label: node.kind === 'meter' ? node.key : node.label }))}
       camera={<SlidingMenu label="相機視角" className="cone-view-switch">
         {VIEWS.map(({ id, name, icon: Icon }) => (
@@ -1026,7 +1065,8 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
         </div>
       )}
       {dial && <MeterDial dial={dial} onSpin={spin} onPick={onPick} />}
-      <ConeFilters opt={opt} onChange={onChange} meterScope={!!pathDcu} hasDial={!!dial} />
+      {/* 窄畫面有轉盤時，工具列位置靠這個標記判斷（見 commandTree.css） */}
+      {dial && <span hidden className="cone-filters-dial" />}
     </OpsWorkspace>
   )
 }
@@ -1240,14 +1280,14 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
   )
 }
 
-function ConeFilters({ opt, onChange, meterScope, hasDial }: { opt: ConeOpt; onChange: (opt: ConeOpt) => void; meterScope: boolean; hasDial: boolean }) {
+function ConeFilters({ opt, onChange, meterScope }: { opt: ConeOpt; onChange: (opt: ConeOpt) => void; meterScope: boolean }) {
   const tiers: [Health, string][] = [...TIER_LABEL, ['none', '停用']]
   const issueTypes: [IssueKind, string, string][] = [
     ['offline', '斷線', RADIAL_COLORS.off], ['inbound', '它台連入', CROSS],
   ]
   const changed = opt.up !== DEFAULT_CONE.up || opt.down !== DEFAULT_CONE.down || tiers.some(([key]) => !opt.tiers[key])
   return (
-    <div className={`cone-filters${hasDial ? ' cone-filters-dial' : ''}`}>
+    <>
       <SlidingMenu label="顯示範圍" className="cone-scope-menu">
         <button type="button" data-menu-item="" aria-pressed={!opt.issueOnly} onClick={() => onChange({ ...opt, issueOnly: false })}>全部</button>
         <button type="button" data-menu-item="" aria-pressed={opt.issueOnly} onClick={() => onChange({ ...opt, issueOnly: true })}>只看問題</button>
@@ -1262,6 +1302,8 @@ function ConeFilters({ opt, onChange, meterScope, hasDial }: { opt: ConeOpt; onC
           ))}
         </SlidingMenu>
       ) : <>
+      <TierFilter tiers={opt.tiers} onChange={(next) => onChange({ ...opt, tiers: next })}
+        options={tiers.map(([key, name]) => [key, meterScope && key === 'warn' ? '注意／歸屬錯誤' : name])} />
       <div className="cone-filter-header">
         {([['上游', 'up', [1, 2, 3, 4]], ['下游', 'down', [1, 2]]] as const).map(([label, key, levels]) => (
           <div className="cone-filter-depth" key={key}>
@@ -1274,16 +1316,8 @@ function ConeFilters({ opt, onChange, meterScope, hasDial }: { opt: ConeOpt; onC
         ))}
         {changed && <button type="button" className="ml-auto" onClick={() => onChange(DEFAULT_CONE)}>重設</button>}
       </div>
-      <SlidingMenu label="連線分級篩選" className="cc-slider-grid cc-slider-multiple cone-filter-tiers" hoverOnly>
-        {tiers.map(([key, name]) => (
-          <button key={key} type="button" data-menu-item="" aria-pressed={opt.tiers[key]} onClick={() => onChange({ ...opt, tiers: { ...opt.tiers, [key]: !opt.tiers[key] } })}>
-            <i style={{ background: RADIAL_COLORS[key] }} />{meterScope && key === 'warn' ? '注意／歸屬錯誤' : name}
-          </button>
-        ))}
-      </SlidingMenu>
-      <details className="cone-legend" open><summary>圖例 <ChevronDown size={13} /></summary><ConeLegend /></details>
       </>}
-    </div>
+    </>
   )
 }
 
@@ -1383,6 +1417,7 @@ interface Engine {
   flyTo: (target: THREE.Vector3, dist: number, dir: THREE.Vector3 | null) => void
   setView: (view: ConeView) => void
   setMeterFocus: (active: boolean) => void
+  setAi: (focus: AiFocus | null) => void
   /** 展示用：繞中心軸轉一整圈，轉完才 resolve */
   spinTurn: (ms: number) => Promise<void>
   destroy: () => void
@@ -1640,15 +1675,16 @@ function createEngine(host: HTMLDivElement): Engine {
     controls.update()
     checkGhostSide(now)
     renderer.render(scene, camera)
-    content?.labels.forEach(({ object, radius, context, origin }) => {
+    content?.labels.forEach(({ object, radius, context, origin, dim }) => {
       const depth = placeLabel(object, object.position, radius, origin)
       const f = THREE.MathUtils.clamp((depth - fog.near) / (fog.far - fog.near), 0, 1)
-      object.element.style.opacity = ((1 - f * 0.72) * (view === 'top' && context ? 0.22 : 1)).toFixed(2)
+      object.element.style.opacity = ((1 - f * 0.72) * (view === 'top' && context ? 0.22 : 1) * dim).toFixed(2)
     })
     labels.render(scene, camera)
   }
   loop()
 
+  let aiFocus: AiFocus | null = null
   const eng: Engine = {
     handlers: { pick: () => {}, hover: () => {}, changeView: () => {}, ghostSide: () => {} },
     resolution,
@@ -1664,6 +1700,7 @@ function createEngine(host: HTMLDivElement): Engine {
       }
       content = b; scene.add(b.group); entering = true
       b.styleView(view)
+      b.light(aiFocus)
       // 淡化的背景節點（上一層的其他分支），俯視時以 22% 透明度顯示
       ghostPts = [...b.contextPoints]
     },
@@ -1680,6 +1717,7 @@ function createEngine(host: HTMLDivElement): Engine {
       content?.styleView(view)
       updateRotation()
     },
+    setAi(focus) { aiFocus = focus; content?.light(focus) },
     setMeterFocus(active) { meterFocus = active; updateRotation() },
     spinTurn(ms) {
       turn?.resolve()

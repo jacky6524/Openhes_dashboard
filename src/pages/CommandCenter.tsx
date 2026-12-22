@@ -27,6 +27,7 @@ import { OpsDrill3D, type DrillDim } from '@/components/command/OpsDrill3D'
 import { OpsCone3D, coneIssueSelection, DEFAULT_CONE, type ConeOpt } from '@/components/command/OpsCone3D'
 import { OpsPanel, OpsCornerMap, OpsScopeSummary, meterLabel } from '@/components/command/OpsPanel'
 import { OpsWorkspace, type OpsCrumb, type OpsWorkspaceTools } from '@/components/command/OpsWorkspace'
+import { OpsAIAgent } from '@/components/command/OpsAIAgent'
 import { MiniTaiwanMap } from '@/components/command/MiniTaiwanMap'
 import { LevelGauge, type GaugeLevel } from '@/components/command/LevelGauge'
 import { ConeLevelTimeline } from '@/components/command/ConeLevelTimeline'
@@ -184,6 +185,7 @@ function CommandCenterBody() {
     pinMap: !!sel.city,
     cornerMap: <OpsCornerMap sel={sel} mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
     scopeSummary: !issuePoster && <OpsScopeSummary sel={sel} kpi={kpi} compactMeterChart={mode === 'drill'} />,
+    agent: <OpsAIAgent sel={sel} kpi={kpi} rank={rank} />,
     levelPath: !issuePoster && <ConeLevelTimeline levels={gauge.levels} reading={gauge.reading} onRoot={() => pick(EMPTY)} />,
   }
 
@@ -277,7 +279,7 @@ function CommandCenterBody() {
             : mode === 'drill'
             ? <OpsDrill3D sel={sel} onPick={pick} onHover={setHover} hoverCity={mapHover} dim={dim} onDim={setDim} workspace={workspace} />
             : <OpsWorkspace key={mode} {...workspace} label={mode === 'topo' ? '拓撲樹' : '平面樹'} onPick={pick}
-                crumbs={opsCrumbs(sel)} help={<p>{modeHint}</p>}>
+                crumbs={opsCrumbs(sel)} help={<p>{modeHint}</p>} legend={mode === 'tree' ? <OpsTreeLegend /> : undefined}>
                 <div className="ops-flat-viewport" tabIndex={0} role="region" aria-label={mode === 'topo' ? '拓撲樹圖面' : '平面樹圖面'}>
                   <div className={`ops-flat-diagram${mode === 'topo' ? ' ops-topology-diagram' : ''}`} data-expanded={!!sel.city}>
                     {mode === 'topo'
@@ -285,7 +287,6 @@ function CommandCenterBody() {
                       : <OpsTree sel={sel} onPick={pick} onHover={setHover} hoverCity={mapHover} />}
                   </div>
                 </div>
-                {mode === 'tree' && <OpsTreeLegend />}
               </OpsWorkspace>}
         </div>
       ) : (

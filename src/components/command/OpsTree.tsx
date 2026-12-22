@@ -7,11 +7,12 @@
  *     同層節點太多時分頁，依狀態由差到好排序
  */
 import { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { DCUS, cityStats, metersExpectedAll } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { dcuHealth, meterHealth, officeLabel, officesOfCity, type Health, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS, STATUS, STATUS_TEXT } from './ccTheme'
+import { AI_DIM, aiLit, useAiFocus } from './aiFocus'
 import type { HoverInfo } from './types'
 
 interface Props {
@@ -38,6 +39,7 @@ const worst = (a: TNode, b: TNode) => HR[a.health] - HR[b.health] || a.rate - b.
 function metersOf(ids: string[]) { let t = 0; for (const id of ids) t += dcuStat(id).total; return t }
 
 export function OpsTree({ sel, onPick, onHover, hoverCity }: Props) {
+  const aiFocus = useAiFocus((s) => s.focus)
   const ref = useRef<HTMLDivElement>(null)
   const [size, setSize] = useState({ w: 1000, h: 700 })
   useLayoutEffect(() => {
@@ -121,6 +123,7 @@ export function OpsTree({ sel, onPick, onHover, hoverCity }: Props) {
     return k >= 0 ? L.xs[k] : null
   }
 
+  const ai = aiLit(aiFocus, laid.flatMap((L) => L.shown))
   return (
     <div ref={ref} className="absolute inset-0">
       <svg width={w} height={h} style={{ display: 'block' }}>
@@ -149,7 +152,7 @@ export function OpsTree({ sel, onPick, onHover, hoverCity }: Props) {
                 const problem = n.health === 'off' || n.health === 'alert'
                 const cx = (px + x) / 2
                 return (
-                  <g key={n.key}>
+                  <g key={n.key} opacity={ai && !onPath && !ai.has(n.key) ? AI_DIM : 1}>
                     {k === 0 && <line x1={px} x2={px} y1={P.y + P.row.r + 30} y2={y0} stroke={CC.lineMid} />}
                     <path d={d} fill="none" stroke={RADIAL_COLORS[n.health]} strokeWidth={wdt} strokeOpacity={L.row.selected && !onPath ? 0.35 : 0.85} />
                     {onPath && <path d={d} fill="none" stroke="#1d4ed8" strokeWidth={2} className="cc-dash" />}
@@ -167,7 +170,7 @@ export function OpsTree({ sel, onPick, onHover, hoverCity }: Props) {
           const hot = i === 1 && n.key === hoverCity
           const dim = !!L.row.selected && !on && !hot && i < laid.length - 1
           return (
-            <g key={i + n.key} transform={`translate(${x},${L.y})`} style={{ cursor: 'pointer' }} opacity={dim ? 0.55 : 1}
+            <g key={i + n.key} transform={`translate(${x},${L.y})`} style={{ cursor: 'pointer' }} opacity={ai && !on && !ai.has(n.key) ? AI_DIM : dim ? 0.55 : 1}
               onClick={() => onPick(on && i > 0 ? collapse(i) : n.pick)}
               onMouseMove={(e) => onHover({ x: e.clientX, y: e.clientY, title: n.label === n.key ? n.label : n.key, color: RADIAL_COLORS[n.health], lines: n.info })}
               onMouseLeave={() => onHover(null)}>
@@ -206,16 +209,13 @@ export function OpsTree({ sel, onPick, onHover, hoverCity }: Props) {
 
 export function OpsTreeLegend() {
   return (
-    <div className="cone-filters ops-tree-legend">
-      <details className="cone-legend" open>
-        <summary>圖例 <ChevronDown size={13} /></summary>
-        <div className="grid grid-cols-2 gap-1 mb-2">
-          {TIER_LABEL.map(([k, t]) => <span key={k} className="flex items-center gap-1"><i className="inline-block w-4 h-[3px] rounded" style={{ background: RADIAL_COLORS[k] }} />{t}</span>)}
-        </div>
-        <span className="flex items-center gap-1"><i className="inline-block w-2 h-2 rounded-full" style={{ background: '#ef4444' }} />線上紅點＝異常／斷線</span>
-        <p>線寬＝涵蓋電表數</p>
-        <span className="flex items-center gap-1"><i className="inline-block w-3 h-3 rounded-full border" style={{ background: NODE_FILL.normal, borderColor: NODE_STROKE.normal }} />→<i className="inline-block w-3 h-3 rounded-full" style={{ background: NODE_FILL.off }} />節點越深越差</span>
-      </details>
+    <div className="ops-legend-list">
+      <div className="grid grid-cols-2 gap-1 mb-2">
+        {TIER_LABEL.map(([k, t]) => <span key={k} className="flex items-center gap-1"><i className="inline-block w-4 h-[3px] rounded" style={{ background: RADIAL_COLORS[k] }} />{t}</span>)}
+      </div>
+      <span className="flex items-center gap-1"><i className="inline-block w-2 h-2 rounded-full" style={{ background: '#ef4444' }} />線上紅點＝異常／斷線</span>
+      <p>線寬＝涵蓋電表數</p>
+      <span className="flex items-center gap-1"><i className="inline-block w-3 h-3 rounded-full border" style={{ background: NODE_FILL.normal, borderColor: NODE_STROKE.normal }} />→<i className="inline-block w-3 h-3 rounded-full" style={{ background: NODE_FILL.off }} />節點越深越差</span>
     </div>
   )
 }

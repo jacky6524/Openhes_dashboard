@@ -7,6 +7,7 @@ import { dcuById, meterById } from '@/data/dcuFleet'
 import { dcuStat } from '@/data/dcuMetrics'
 import { meterHealth, officeLabel, type AlarmRow, type Health, type RankRow, type ScopeKpi, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS, STATUS_TEXT } from './ccTheme'
+import { AI_DIM, aiLit, useAiFocus } from './aiFocus'
 import { MiniTaiwanMap } from './MiniTaiwanMap'
 import { SlidingMenu } from './SlidingMenu'
 
@@ -346,6 +347,7 @@ function matchOrient(rows: RankRow[], o: DrillOrient) {
 function RankRose({ rank, title, hot, onHot, onRank, view, focusKey }: { rank: Props['rank']; title: string; hot: string | null; onHot: (k: string | null) => void; onRank: (r: RankRow) => void; view?: '3d' | '2d'; focusKey?: string | null }) {
   // 跟著大圖轉：立體鑽取每一幀送來各節點的方位角與目前焦點，排行圖照同樣方位擺放
   const [orient, setOrient] = useState<DrillOrient | null>(null)
+  const aiFocus = useAiFocus((s) => s.focus)
   useEffect(() => {
     const on = (e: Event) => setOrient((e as CustomEvent<DrillOrient | null>).detail)
     window.addEventListener('ops-drill-orient', on)
@@ -436,6 +438,9 @@ function RankRose({ rank, title, hot, onHot, onRank, view, focusKey }: { rank: P
   const onUp = () => { setTimeout(() => { drag.current = null }, 0) }
   const lit = hot ?? picked ?? focus ?? (focusKey && rows.some((r) => r.key === focusKey) ? focusKey : null)
   const on = (r: RankRow) => r.key === lit
+  // AI Agent 圖表點選時：只突顯那幾列，其他透明化（跟大圖一致）
+  const ai = aiLit(aiFocus, rows.map((r) => ({ key: r.key, label: r.name })))
+  const faded = (r: RankRow) => ai ? !ai.has(r.key) : !!lit && r.key !== lit
   const pickRow = (r: RankRow) => { if (!drag.current?.moved) setPicked((k) => (k === r.key ? null : r.key)) }
 
   return (
@@ -450,13 +455,13 @@ function RankRose({ rank, title, hot, onHot, onRank, view, focusKey }: { rank: P
         <ellipse cx={cx} cy={cy} rx={R} ry={R * sy} fill="none" stroke={CC.line} strokeDasharray="2 4" />
         <ellipse cx={cx} cy={cy} rx={(R0 + R) / 2} ry={(R0 + R) / 2 * sy} fill="none" stroke={CC.line} strokeDasharray="2 4" />
         {order.map(({ r, i }) => {
-          const col = RADIAL_COLORS[r.health], on = r.key === lit, dim = lit && !on
+          const col = RADIAL_COLORS[r.health], on = r.key === lit, dim = faded(r)
           const rr = radius(r) * (on ? 1.06 : 1), h = height(r) * (on ? 1.1 : 1)
           const [hL, hR] = span.get(r.key) ?? [step / 2, step / 2], g = Math.min(gap, (hL + hR) * 0.1) / 2, a0 = ang(i) - hL + g, a1 = ang(i) + hR - g, K = Math.max(3, Math.ceil((a1 - a0) / 0.12))
           const arc = (z: number) => Array.from({ length: K + 1 }, (_, k) => Q(a0 + (a1 - a0) * k / K, rr, z))
           const top = [Q(0, 0, h), ...arc(h)], wall = [...arc(0), ...arc(h).reverse()]
           const side0 = [Q(0, 0, 0), Q(a0, rr, 0), Q(a0, rr, h), Q(0, 0, h)], side1 = [Q(0, 0, 0), Q(a1, rr, 0), Q(a1, rr, h), Q(0, 0, h)]
-          const op = dim ? 0.3 : on ? 0.95 : 0.78
+          const op = dim ? (ai ? AI_DIM : 0.3) : on || ai ? 0.95 : 0.78
           return (
             <g key={r.key} opacity={op} className="cursor-pointer outline-none" style={{ transition: 'opacity .15s' }}
               role="button" tabIndex={0} aria-label={`${r.name}，連線率 ${r.rate.toFixed(1)}%，${unit} ${r.count}`}
@@ -480,15 +485,15 @@ function RankRose({ rank, title, hot, onHot, onRank, view, focusKey }: { rank: P
           const bad = r.health === 'alert' || r.health === 'off'
           if (dense) return (
             <g key={r.key} pointerEvents="none">
-            <line x1={Q(a, radius(r), height(r))[0]} y1={Q(a, radius(r), height(r))[1]} x2={x} y2={y} stroke={CC.line} strokeWidth={0.6} opacity={lit && !on(r) ? 0.3 : 0.8} />
+            <line x1={Q(a, radius(r), height(r))[0]} y1={Q(a, radius(r), height(r))[1]} x2={x} y2={y} stroke={CC.line} strokeWidth={0.6} opacity={faded(r) ? (ai ? AI_DIM : 0.3) : 0.8} />
             <text x={x} y={y} dominantBaseline="middle" textAnchor={c < 0 ? 'end' : 'start'} transform={`rotate(${deg.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)})`} fontSize={on(r) ? 10.5 : 9} fontWeight={on(r) || bad ? 700 : 500} pointerEvents="none"
-              fill={STATUS_TEXT[r.health]} stroke="#fff" strokeWidth={2.5} paintOrder="stroke" opacity={lit && !on(r) ? 0.45 : 1} className="cc-num">
+              fill={STATUS_TEXT[r.health]} stroke="#fff" strokeWidth={2.5} paintOrder="stroke" opacity={faded(r) ? (ai ? AI_DIM : 0.45) : 1} className="cc-num">
               <tspan fill={CC.text}>{nameOf(r)}</tspan> {valueOf(r)}
             </text>
             </g>
           )
           return (
-            <g key={r.key} pointerEvents="none" opacity={lit && r.key !== lit ? 0.35 : 1}>
+            <g key={r.key} pointerEvents="none" opacity={faded(r) ? (ai ? AI_DIM : 0.35) : 1}>
               <text x={x} y={y - 6} textAnchor={anchor} fontSize={10.5} fontWeight={600} fill={CC.text} stroke="#fff" strokeWidth={3} paintOrder="stroke">{short(r.name)}</text>
               <text x={x} y={y + 6} textAnchor={anchor} fontSize={bad ? 11 : 10} fontWeight={bad ? 700 : 400} fill={STATUS_TEXT[r.health]} stroke="#fff" strokeWidth={3} paintOrder="stroke" className="cc-num">
                 {valueOf(r)}

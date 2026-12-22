@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
-import { Gauge, HelpCircle, Map as MapIcon, SlidersHorizontal, X, ListOrdered } from 'lucide-react'
+import { Gauge, HelpCircle, Map as MapIcon, X, ListOrdered } from 'lucide-react'
 import type { Selection } from '@/data/commandCenter'
 import { SearchBox } from './Galaxy3D'
 
@@ -12,6 +12,8 @@ export interface OpsWorkspaceTools {
   pinMap?: boolean
   /** 地圖固定時：地圖單獨放右上角，原位置換成範圍指標 */
   cornerMap?: ReactNode
+  /** AI Agent 小視窗：縣市以下常駐直帶下方，全台層由右下按鈕打開 */
+  agent?: ReactNode
 }
 
 export interface OpsCrumb {
@@ -25,6 +27,10 @@ interface Props extends OpsWorkspaceTools {
   onPick: (patch: Partial<Selection>) => void
   crumbs: OpsCrumb[]
   help: ReactNode
+  /** 圖例，放在「說明」裡 */
+  legend?: ReactNode
+  /** 篩選（連線分級等），放在層級路徑上方 */
+  filters?: ReactNode
   camera?: ReactNode
   resetCamera?: ReactNode
   pagers?: ReactNode
@@ -44,7 +50,7 @@ export function OpsSideInfo({ side, summary, children }: { side: 'left' | 'right
   )
 }
 
-export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera, pagers, back, mapDetails, onCloseMap, scopeSummary, levelPath, pinMap, children }: Props) {
+export function OpsWorkspace({ label, onPick, crumbs, help, legend, filters, agent, camera, resetCamera, pagers, back, mapDetails, onCloseMap, scopeSummary, levelPath, pinMap, children }: Props) {
   // 右下角的按鈕一次只展開一個：說明、地圖與排行、範圍指標、篩選
   const [panel, setPanel] = useState<Pop | null>(null)
   const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({})
@@ -94,9 +100,9 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
     if (!ws || !pinMap) return
     const fit = () => {
       const panel = ws.querySelector<HTMLElement>('.cone-map-dock > .cc-ops-panel')
-      const filters = ws.querySelector<HTMLElement>('.cone-filters')
+      const agent = ws.querySelector<HTMLElement>('.ops-ai-agent')
       if (!panel) return
-      const H = ws.clientHeight, h = panel.scrollHeight, f = filters && getComputedStyle(filters).display !== 'none' ? filters.offsetHeight : 0
+      const H = ws.clientHeight, h = panel.scrollHeight, f = agent ? agent.offsetHeight : 0
       const tools = toolsRef.current
       const toolClearance = tools && ws.querySelector('.ops-meter-summary') ? H - tools.offsetTop + 12 : 58
       const pad = Math.max(58, toolClearance, (H - h - f - 16) / 2)
@@ -124,15 +130,23 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
       if (!dial) { delete dock.dataset.dialEnd; return }
       const parent = (dial.offsetParent as HTMLElement | null) ?? ws
       const d = dock.getBoundingClientRect(), p = parent.getBoundingClientRect(), w = dial.offsetWidth
-      if (d.width - w < 320) { delete dock.dataset.dialEnd; dial.style.removeProperty('--dial-x'); delete dial.dataset.atEnd; return }
+      // 前四格至少留 320px；放不下時滾輪略縮小（最多縮到 75%），真的太窄才留在原位
+      const scale = Math.min(1, Math.max(0.75, (d.width - 320) / w)), sw = Math.round(w * scale)
+      if (d.width - sw < 190) { delete dock.dataset.dialEnd; dial.style.removeProperty('--dial-x'); delete dial.dataset.atEnd; return }
+      dial.style.setProperty('--dial-s', String(scale))
       dial.style.setProperty('--dial-x', `${Math.round(d.right - p.left - w)}px`)
       dial.dataset.atEnd = 'true'
       dock.dataset.dialEnd = 'true'
-      dock.style.setProperty('--dial-w', `${w}px`)
+      dock.style.setProperty('--dial-w', `${sw}px`)
     }
     place()
+    // 滾輪一出現就定位，不會先在中間切斷橫線
+    const mo = new MutationObserver(place)
+    mo.observe(ws, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-map-docked'] })
+    const ro = new ResizeObserver(place)
+    ro.observe(ws)
     const t = setInterval(place, 400)
-    return () => clearInterval(t)
+    return () => { mo.disconnect(); ro.disconnect(); clearInterval(t) }
   }, [])
   const tool = (id: Pop, icon: ReactNode, text: string) => (
     <button ref={(el) => { triggers.current[id] = el }} type="button" className="cone-tool" onClick={() => switchPanel(panel === id ? null : id)}
@@ -156,6 +170,7 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
           {mapDetails}
         </aside>
       )}
+      {agent && (pinMap || panel === 'filters') && <aside id={pinMap ? undefined : panelId} className="ops-ai-agent" aria-label="AI Agent 分析">{agent}</aside>}
       {/* 右下：說明、地圖與排行、範圍指標｜搜尋、視角、置中、篩選 */}
       <div ref={toolsRef} className="cone-bottom-tools">
         {tool('help', <HelpCircle size={14} />, '說明')}
@@ -165,7 +180,7 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
         <SearchBox onPick={onPick} className="cone-search" />
         {camera}
         {resetCamera}
-        {pinMap ? tool('filters', <ListOrdered size={14} />, '排行') : tool('filters', <SlidersHorizontal size={14} />, '篩選')}
+        {pinMap ? tool('filters', <ListOrdered size={14} />, '排行') : agent && tool('filters', null, 'AI Agent')}
       </div>
       {(panel === 'help' || (panel === 'map' && !pinMap)) && (
         <aside id={panelId} className={panel === 'map' ? 'cone-map-drawer' : 'cone-help-drawer'} aria-label={panel === 'map' ? '地圖與排行' : '操作說明'}>
@@ -174,7 +189,10 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
             <button type="button" onClick={closePanel} aria-label={panel === 'map' ? '關閉地圖與排行' : '關閉操作說明'}
               className="grid h-8 w-8 place-items-center rounded-md hover:bg-black/5"><X size={15} /></button>
           </div>
-          {panel === 'map' ? mapDetails : <div className="cone-help-content">{help}</div>}
+          {panel === 'map' ? mapDetails : <div className="cone-help-content">
+            {help}
+            {legend && <section className="cone-help-legend" aria-label="圖例"><h3 className="ops-sec-title">圖例</h3>{legend}</section>}
+          </div>}
         </aside>
       )}
       {panel === 'details' && hasDetails && !summaryInline && (
@@ -183,7 +201,12 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
         </div>
       )}
       {/* 層級路徑常駐在主畫面左下角（電表轉盤在它右邊，互不重疊） */}
-      {levelPath && <div className="cone-level-dock">{levelPath}</div>}
+      {(levelPath || filters) && (
+        <div className="cone-level-dock">
+          {filters && <div className="cone-level-filters">{filters}</div>}
+          {levelPath}
+        </div>
+      )}
       {/* 麵包屑不顯示，只留返回鈕；層級看左下角的層級路徑 */}
       {back && <nav className="cone-crumbs" aria-label="返回上一層">{back}</nav>}
       <span className="sr-only" aria-live="polite">{crumbs.map((c) => c.label).join(' › ')}</span>
