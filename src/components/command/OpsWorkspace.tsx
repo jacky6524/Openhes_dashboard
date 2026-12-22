@@ -102,6 +102,9 @@ export function OpsWorkspace({ label, onPick, crumbs, help, camera, resetCamera,
       const pad = Math.max(58, toolClearance, (H - h - f - 16) / 2)
       ws.style.setProperty('--stack-pad', `${Math.round(pad)}px`)
       ws.style.setProperty('--stack-filters', `${f}px`)
+      // 讓另一側的地圖／資訊欄頂端和玻璃直帶的第一個內容精確齊高。
+      const panelTop = panel.getBoundingClientRect().top - ws.getBoundingClientRect().top
+      ws.style.setProperty('--stack-content-top', `${Math.round(Math.max(12, panelTop))}px`)
     }
     fit()
     const ro = new ResizeObserver(fit)

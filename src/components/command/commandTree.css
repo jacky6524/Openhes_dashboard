@@ -791,3 +791,13 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
   .cone-stage .cone-side-info:has(.ops-meter-summary) { max-width: var(--ops-info-width); }
   .cone-side-info:has(.ops-meter-summary) .cone-side-summary { padding-inline: 6px; }
 }
+
+/* 依 2026-12-22 檢視註記：放大旁欄地圖，並讓左右兩側內容頂端齊高。 */
+.cone-workspace[data-map-docked] .cone-side-map { height: 230px; }
+.cone-workspace[data-map-docked] .cone-stage > .cone-side-info {
+  top: var(--stack-content-top, 70px);
+  bottom: auto;
+  translate: none;
+  margin-block: 0;
+  max-height: calc(100% - var(--stack-content-top, 70px) - var(--ops-tools-height, 36px) - 24px);
+}

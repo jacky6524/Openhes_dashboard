@@ -648,6 +648,11 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   controls.enableDamping = true; controls.dampingFactor = 0.1
   controls.minDistance = 20; controls.maxDistance = 1400; controls.screenSpacePanning = true; controls.enablePan = false
 
+  // 全台層沿用原本的 root zoom；縣市以下則以每層的自動入鏡距離限制縮放範圍。
+  const ROOT_MIN_DISTANCE = 20, ROOT_MAX_DISTANCE = 1400
+  const VIEW_MIN_POLAR = THREE.MathUtils.degToRad(14)
+  const VIEW_MAX_POLAR = THREE.MathUtils.degToRad(78)
+
   let cur: Built | null = null
   const outgoing: Built[] = []
   let pending: { S: DScene; offset: THREE.Vector3; at: number } | null = null
@@ -701,14 +706,22 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
     const from = currentFrame()
     tween = { t0: performance.now(), dur, move: (progress) => applyTilt(from, to, progress) }
   }
-  const syncControls = (b: Built) => {
+  const syncControls = (b: Built, fittedDistance?: number) => {
     controls.enableRotate = !b.S.locked && view === '3d'
     controls.enablePan = false // 中心點固定：任何層級都不能把圖拖走，只能旋轉、縮放、切換視角
+    if (b.S.key === 'root') {
+      controls.minDistance = ROOT_MIN_DISTANCE
+      controls.maxDistance = ROOT_MAX_DISTANCE
+    } else {
+      const fit = fittedDistance ?? viewFrame(b, view).distance
+      controls.minDistance = Math.max(ROOT_MIN_DISTANCE, fit * 0.55)
+      controls.maxDistance = Math.min(ROOT_MAX_DISTANCE, fit * 1.65)
+    }
   }
   const flyScene = (b: Built, dur = 950) => {
     const frame = viewFrame(b, view)
+    syncControls(b, frame.distance)
     flyTo(frame.target, frame.target.clone().addScaledVector(frame.direction, frame.distance), dur, frame.flatness)
-    syncControls(b)
   }
   const ws = host.closest('.cone-workspace')
   const dockMo = new MutationObserver(() => { if (cur && !tween && !down) flyScene(cur, 500) })
@@ -748,11 +761,12 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
     return best
   }
   type Tilt = { next: DrillDim; from: CameraFrame; to: CameraFrame; restore: CameraFrame }
-  type MouseDrag = { mode: 'undecided' | 'spin' | 'pan' | 'tilt'; lastX: number; lastY: number; tilt?: Tilt }
+  type MouseDrag = { mode: 'undecided' | 'spin' | 'pan' | 'tilt' | 'orbit'; lastX: number; lastY: number; tilt?: Tilt }
   let down: { id: number; x: number; y: number; dragged: boolean; mouse?: MouseDrag } | null = null
   const el = renderer.domElement
   el.style.cursor = 'grab'
   const spinOff = new THREE.Vector3(), panOffset = new THREE.Vector3(), panUp = new THREE.Vector3()
+  const orbitOff = new THREE.Vector3(), orbitSpherical = new THREE.Spherical()
   let spinVel = 0
   const spin = (a: number) => {
     spinOff.copy(camera.position).sub(controls.target).applyAxisAngle(UP, a)
@@ -761,6 +775,16 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   const viewSettled = () => flatness === (view === '2d' ? 1 : 0)
   const moveMouse = (drag: MouseDrag, dx: number, dy: number, x: number, y: number) => {
     if (!cur) return
+    if (drag.mode === 'orbit') {
+      tween = null
+      orbitSpherical.setFromVector3(orbitOff.copy(camera.position).sub(controls.target))
+      orbitSpherical.theta -= (x - drag.lastX) * 0.006
+      orbitSpherical.phi = THREE.MathUtils.clamp(orbitSpherical.phi - (y - drag.lastY) * 0.005, VIEW_MIN_POLAR, VIEW_MAX_POLAR)
+      camera.position.copy(controls.target).add(orbitOff.setFromSpherical(orbitSpherical))
+      drag.lastX = x
+      drag.lastY = y
+      return
+    }
     if (drag.mode === 'undecided') {
       if (Math.hypot(dx, dy) < 9) return
       const towardNext = view === '3d' ? dy : -dy
@@ -816,14 +840,18 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   const onDown = (e: PointerEvent) => {
     if (!e.isPrimary) return
     const direct = e.pointerType === 'mouse' && e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey
-    if (direct) {
-      // 滑鼠左鍵由同一個手勢判定傾斜、旋轉和平移。
+    const orbit = e.pointerType === 'mouse' && e.button === 2 && view === '3d'
+    if (direct || orbit) {
+      // 左鍵判定傾斜／水平旋轉；右鍵在安全角度內自由調整視角。
+      e.preventDefault()
       e.stopImmediatePropagation()
       el.setPointerCapture(e.pointerId)
     }
     down = {
       id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false,
-      mouse: direct ? { mode: 'undecided', lastX: e.clientX, lastY: e.clientY } : undefined,
+      mouse: orbit
+        ? { mode: 'orbit', lastX: e.clientX, lastY: e.clientY }
+        : direct ? { mode: 'undecided', lastX: e.clientX, lastY: e.clientY } : undefined,
     }
     spinVel = 0
     el.style.cursor = 'grabbing'
@@ -855,6 +883,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   const onUp = (e: PointerEvent) => finish(e, true)
   const onCancel = (e: PointerEvent) => finish(e, false)
   const onLeave = () => { hover = null; cur?.hot(roseHot ?? ext); eng.handlers.hover(null) }
+  const onContextMenu = (e: MouseEvent) => e.preventDefault()
   const onWheel = (e: WheelEvent) => {
     if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
     e.preventDefault(); e.stopImmediatePropagation()
@@ -864,6 +893,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
   }
   el.addEventListener('pointermove', onMove); el.addEventListener('pointerdown', onDown, true); el.addEventListener('pointerup', onUp)
   el.addEventListener('pointercancel', onCancel); el.addEventListener('lostpointercapture', onCancel); el.addEventListener('pointerleave', onLeave)
+  el.addEventListener('contextmenu', onContextMenu)
   el.addEventListener('wheel', onWheel, { capture: true, passive: false })
 
   // 左邊排行圖滑過的列：大圖同一個節點亮起
@@ -956,7 +986,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
         controls.target.copy(frame.target)
         camera.position.copy(frame.target).addScaledVector(frame.direction, frame.distance)
         flatness = frame.flatness
-        syncControls(b)
+        syncControls(b, frame.distance)
         return
       }
       if (old.S.key === S.key) {
@@ -1003,8 +1033,9 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
       spinVel = 0
       if (!cur) return
       const { direction } = currentFrame()
-      syncControls(cur)
-      easeTilt(viewFrame(cur, dim, Math.atan2(direction.x, direction.z)), 560)
+      const frame = viewFrame(cur, dim, Math.atan2(direction.x, direction.z))
+      syncControls(cur, frame.distance)
+      easeTilt(frame, 560)
     },
     setHot(key) { ext = key; cur?.hot(hover ?? roseHot ?? ext) },
     recenter() { if (cur) flyScene(cur, 700) },
@@ -1014,6 +1045,7 @@ function createEngine(host: HTMLDivElement, initialDim: DrillDim): Engine {
       cancelAnimationFrame(raf); ro.disconnect(); dockMo.disconnect(); controls.dispose()
       el.removeEventListener('pointermove', onMove); el.removeEventListener('pointerdown', onDown, true); el.removeEventListener('pointerup', onUp)
       el.removeEventListener('pointercancel', onCancel); el.removeEventListener('lostpointercapture', onCancel); el.removeEventListener('pointerleave', onLeave)
+      el.removeEventListener('contextmenu', onContextMenu)
       el.removeEventListener('wheel', onWheel, true)
       if (cur) disposeBuilt(cur)
       outgoing.forEach(disposeBuilt)
@@ -1117,7 +1149,7 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
 
   return (
     <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs} back={back}
-      help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回。</p><p>按住左鍵，探索往下拖到俯視，俯視往上拖回探索。也可用視角按鈕切換。</p><p>左右拖曳或用觸控板兩指左右滑可旋轉，滾輪可縮放。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
+      help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回。</p><p>按住左鍵，探索往下拖到俯視，俯視往上拖回探索。也可用視角按鈕切換。</p><p>左右拖曳或用觸控板兩指左右滑可旋轉；右鍵拖曳可調整視角；滾輪可在限制範圍內縮放。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
       camera={<SlidingMenu label="立體鑽取視角" className="cone-view-switch">
         <button type="button" data-menu-item="" aria-pressed={dim === '3d'} onClick={() => onDim('3d')}><Orbit size={14} />探索</button>
         <button type="button" data-menu-item="" aria-pressed={dim === '2d'} onClick={() => onDim('2d')}><CircleDot size={14} />俯視</button>
