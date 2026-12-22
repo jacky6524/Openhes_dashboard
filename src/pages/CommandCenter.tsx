@@ -79,7 +79,8 @@ function CommandCenterBody() {
   const priority = showcase && mode === 'priority'
   const palette = priority ? PRIORITY_COLORS : showcase ? SHOWCASE_COLORS : HC
   const isCone = ver === 'ops' && mode === 'cone'
-  const issuePoster = isCone && cone.issueOnly
+  // 立體樹 1.0 沒有「只看問題」；條件跟 2.0 共用，切過來時一律顯示全部
+  const coneAll = useMemo(() => ({ ...cone, issueOnly: false }), [cone])
   const switchVer = (v: Version) => {
     setVer(v)
     if (v === 'ops') setMode('drill')
@@ -102,7 +103,7 @@ function CommandCenterBody() {
     clearHighlights()
     setSel((s) => {
       const next = { ...s, ...patch }
-      return isCone ? coneIssueSelection(next, cone) : next
+      return next
     })
   }
   const changeCone = (next: ConeOpt) => {
@@ -178,16 +179,16 @@ function CommandCenterBody() {
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [menuOpen])
-  const pickMode = (id: ViewMode) => { setMode(id); clearHighlights(); if (id === 'cone') setSel((s) => coneIssueSelection(s, cone)) }
+  const pickMode = (id: ViewMode) => { setMode(id); clearHighlights() }
   const workspace: OpsWorkspaceTools = {
-    mapDetails: <OpsPanel sel={sel} kpi={kpi} alarms={alarms} rank={rank} onRank={onRank} onAlarm={onAlarm} view={mode === 'drill' ? dim : undefined}
+    mapDetails: <OpsPanel sel={sel} kpi={kpi} alarms={alarms} rank={rank} onRank={onRank} onAlarm={onAlarm} view={mode === 'drill' || isCone ? dim : undefined}
       mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
     onCloseMap: () => setMapHover(null),
     pinMap: !!sel.city,
     cornerMap: <OpsCornerMap sel={sel} mapHover={mapHover} onMapHover={setMapHover} onMapPick={(city) => pick({ ...EMPTY, city })} />,
-    scopeSummary: !issuePoster && <OpsScopeSummary sel={sel} kpi={kpi} compactMeterChart={mode === 'drill'} />,
+    scopeSummary: <OpsScopeSummary sel={sel} kpi={kpi} compactMeterChart={mode === 'drill' || isCone} />,
     agent: <OpsAIAgent sel={sel} kpi={kpi} rank={rank} />,
-    levelPath: !issuePoster && <ConeLevelTimeline levels={gauge.levels} reading={gauge.reading} onRoot={() => pick(EMPTY)} />,
+    levelPath: <ConeLevelTimeline levels={gauge.levels} reading={gauge.reading} onRoot={() => pick(EMPTY)} />,
   }
 
   return (
@@ -278,7 +279,7 @@ function CommandCenterBody() {
           {mode === 'tree2'
             ? <OpsRadialTree sel={sel} onPick={pick} workspace={workspace} opt={cone} onChange={changeCone} />
             : isCone
-            ? <OpsCone3D sel={sel} opt={cone} onChange={changeCone} onPick={pick} onHover={setHover} hoverCity={mapHover} workspace={workspace} />
+            ? <OpsCone3D sel={sel} opt={coneAll} onChange={changeCone} onPick={pick} onHover={setHover} hoverCity={mapHover} dim={dim} onDim={setDim} workspace={workspace} />
             : mode === 'drill'
             ? <OpsDrill3D sel={sel} onPick={pick} onHover={setHover} hoverCity={mapHover} dim={dim} onDim={setDim} workspace={workspace} />
             : <OpsWorkspace key={mode} {...workspace} label={mode === 'topo' ? '拓撲樹' : '平面樹'} onPick={pick}

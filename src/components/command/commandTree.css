@@ -911,9 +911,6 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
   .trend-low-pulse { opacity: .5; }
 }
 
-/* 「回上一層」：直帶在左時排到直帶右邊（原本被玻璃蓋住，點不到）；直帶在右時排在左上角標誌下方 */
-.cone-workspace[data-map-docked="left"] .cone-crumbs { left: calc(var(--map-dock-w) + 24px); max-width: calc(100% - var(--map-dock-w) - 210px); z-index: 13; }
-.cone-workspace[data-map-docked="right"] .cone-crumbs { top: 103px; left: 16px; z-index: 13; }
 /* 旁欄在左時（立體樹 1.0）同樣從標誌下方開始，不疊到標誌 */
 .cone-workspace[data-map-docked] .cone-stage > .cone-side-info[data-side="left"] {
   top: max(100px, var(--stack-content-top, 70px));

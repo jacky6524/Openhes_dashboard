@@ -5,7 +5,7 @@
  * 左右拖曳整圈轉，放開帶慣性。點扇形往下鑽，點中心藍點回上一層。
  */
 import { useEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react'
-import { ArrowLeft, ChevronLeft, ChevronRight, CircleDot, Crosshair, Minus, Orbit, Plus, X } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CircleDot, Crosshair, Minus, Orbit, Plus, X } from 'lucide-react'
 import { dcuById } from '@/data/dcuFleet'
 import { officeLabel, officesOfCity, type Selection } from '@/data/commandCenter'
 import { CC, RADIAL_COLORS, STATUS_TEXT } from './ccTheme'
@@ -330,13 +330,11 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
 
   return (
     <OpsWorkspace {...workspace} label="立體樹 2.0" onPick={onPick} crumbs={crumbs}
-      back={up && path.length > 2 && <span className="dr-back-wrap"><button type="button" className="dr-back" onClick={goUp} title="回上一層（Esc）" aria-keyshortcuts="Escape">
-        <ArrowLeft size={14} />回 {nameOf(path[path.length - 2])}</button></span>}
       help={<div className="space-y-2">
         <p>扇形長度＝電表數、顏色＝連線率分級（綠 ≥ 97%、黃 90–97%、紅 &lt; 90% 或斷線）。</p>
         <p>左右拖曳（或觸控板左右滑、方向鍵 ←→）：整圈旋轉，放開後慢慢停下。</p><p>上下拖曳或滾輪：在俯視與探索之間連續傾斜，越立起來，斷線越多的扇形越高。</p>
         <p>放大縮小：觸控板雙指捏合、按住 Ctrl／⌘ 滾輪（以游標為中心），或右下 −／＋、鍵盤 +／−；按百分比或 0 還原。</p>
-        <p>點扇形往下一層；點中心藍點、左上「回」或 Esc 回上一層。</p></div>}
+        <p>點扇形往下一層；點中心藍點或 Esc 回上一層。</p></div>}
       legend={<div className="ops-legend-list">
         {([['normal', '≥ 97%'], ['warn', '90–97%'], ['alert', '< 90%／斷線']] as const).map(([k, t]) => (
           <span key={k} className="flex items-center gap-2"><i className="inline-block w-3 h-[9px]" style={{ background: RADIAL_COLORS[k] }} />{t}</span>

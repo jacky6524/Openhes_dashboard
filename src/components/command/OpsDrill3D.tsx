@@ -13,7 +13,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import { CSS2DObject, CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js'
-import { ArrowLeft, CircleDot, Crosshair, Orbit, X } from 'lucide-react'
+import { CircleDot, Crosshair, Orbit, X } from 'lucide-react'
 import { geoCentroid, geoMercator } from 'd3-geo'
 import { dcuById, type Dcu } from '@/data/dcuFleet'
 import { countiesGeoAll, type GeoFeature } from '@/data/geo/geo'
@@ -23,6 +23,7 @@ import { CC, RADIAL_COLORS } from './ccTheme'
 import { OpsSideInfo, OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
 import { TierFilter } from './TierFilter'
+import { useEscUp } from './useEscUp'
 import { createOutwardLabelLayout } from './outwardLabels'
 import { AI_DIM, aiLit, useAiFocus, type AiFocus } from './aiFocus'
 import { fitChartWidth } from './fitChartWidth'
@@ -262,8 +263,6 @@ function layoutDrill(sel: Selection, tiers: Record<Health, boolean>): DScene {
 }
 
 /** 往上一層：區處若是該縣市唯一的區處，直接回全台（否則會被自動帶回同一個區處） */
-/** 第一次往下鑽時的返回提示：只顯示一次，幾秒後消失 */
-const BACK_HINT_KEY = 'openhes.drill.backHint', BACK_HINT_MS = 5000
 function upPick(sel: Selection): Partial<Selection> {
   const path = pathOf(sel)
   const F = path[path.length - 1]
@@ -1140,49 +1139,14 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
   const pathDcu = path.find((x) => x.kind === 'dcu')?.key ?? null
   const where = whereOf(sel)
 
-  // 回上一層：返回鈕、Esc，以及第一次往下鑽時的提示
+  // 回上一層：Esc、點中心或層級路徑
   const atRoot = path.length === 1
   const up = atRoot ? null : upPick(sel)
-  const upName = up ? (() => { const t = pathOf({ ...sel, ...up }); const u = t[t.length - 1]; return u.kind === 'root' ? '全台' : u.kind === 'meter' ? u.key : u.label })() : ''
-  const goUp = () => { if (up) onPick(up) }
-  const goUpRef = useRef(goUp); goUpRef.current = goUp
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
-      const t = e.target as HTMLElement | null
-      if (t && (t.closest('input, textarea, select, [contenteditable="true"]') || t.closest('[aria-expanded="true"]'))) return
-      goUpRef.current()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
-  // 上一層是全台時不放返回鈕：點左上角 OpenHES 標誌就回全台（Esc 仍可用）
-  const showBack = !!up && upName !== '全台'
-  const [backHint, setBackHint] = useState(false)
-  useEffect(() => {
-    if (!showBack || backHint) return
-    let seen = false
-    try { seen = localStorage.getItem(BACK_HINT_KEY) === '1'; localStorage.setItem(BACK_HINT_KEY, '1') } catch { /* 無痕模式：每次都提示 */ }
-    if (seen) return
-    setBackHint(true)
-  }, [showBack]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!backHint) return
-    const id = setTimeout(() => setBackHint(false), BACK_HINT_MS)
-    return () => clearTimeout(id)
-  }, [backHint])
-  const back = showBack && (
-    <span className="dr-back-wrap">
-      <button type="button" className="dr-back" onClick={() => { setBackHint(false); goUp() }} title="回上一層（Esc）" aria-keyshortcuts="Escape">
-        <ArrowLeft size={14} />回 {upName}
-      </button>
-      {backHint && <span className="dr-back-hint" role="status">點這裡或按 Esc 回上一層</span>}
-    </span>
-  )
+  useEscUp(up && (() => onPick(up)))
 
   return (
-    <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs} back={back}
-      help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回；點 OpenHES 標誌回全台。</p><p>按住左鍵，探索往下拖到俯視，俯視往上拖回探索。也可用視角按鈕切換。</p><p>左右拖曳或用觸控板兩指左右滑可旋轉；右鍵拖曳可調整視角；滾輪可在限制範圍內縮放。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
+    <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs}
+      help={<div className="space-y-2"><p>點選節點鑽進下一層。按 Esc、點中心或層級路徑可回上一層；點 OpenHES 標誌回全台。</p><p>按住左鍵，探索往下拖到俯視，俯視往上拖回探索。也可用視角按鈕切換。</p><p>左右拖曳或用觸控板兩指左右滑可旋轉；右鍵拖曳可調整視角；滾輪可在限制範圍內縮放。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
       legend={<DrillLegend root={S.key === 'root'} />}
       filters={<TierFilter tiers={tiers} options={TIERS} onChange={setTiers} />}
       camera={<SlidingMenu label="立體鑽取視角" className="cone-view-switch">

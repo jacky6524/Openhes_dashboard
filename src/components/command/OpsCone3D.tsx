@@ -5,10 +5,10 @@
  *   - 每個節點的子層排成一圈、掛在它正下方（倒掛圓錐）；選中的子節點轉到正前方，再往下長一圈
  *   - 連線說話：顏色＝連線率分級、線寬＝涵蓋電表數、線段中央紅點＝異常／斷線、藍色虛線流動＝目前展開路徑
  *   - 節點內紅點＝斷線／異常；藍色迴轉箭頭＝歸屬異動（電表掛到非白名單 DCU）
- *   - 上游層數／下游層數／分級顯示由左側篩選面板控制（ConeOpt）
+ *   - 連線分級由層級路徑上方的篩選控制；上下游層數固定（ConeOpt）
  *
- * 操作：左鍵拖曳平移、Shift＋左鍵拖曳旋轉、滾輪縮放；點節點展開，再點一次收合。
- * 電表層（焦點是電表）：保留平移和縮放，用底部轉盤或方向鍵換電表。
+ * 版面與操作比照立體鑽取：中心固定、左右拖曳旋轉、上下拖曳切換視角、右鍵調整視角、滾輪縮放；
+ * 點節點展開，點目前節點回上一層。電表層用轉盤或方向鍵換電表。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import * as THREE from 'three'
@@ -25,6 +25,7 @@ import { CC, RADIAL_COLORS, STATUS, STATUS_TEXT } from './ccTheme'
 import { OpsSideInfo, OpsWorkspace, type OpsWorkspaceTools } from './OpsWorkspace'
 import { SlidingMenu } from './SlidingMenu'
 import { TierFilter } from './TierFilter'
+import { useEscUp } from './useEscUp'
 import { createOutwardLabelLayout } from './outwardLabels'
 import { AI_DIM, aiLit, useAiFocus, type AiFocus } from './aiFocus'
 import { fitChartWidth } from './fitChartWidth'
@@ -56,6 +57,9 @@ interface Props {
   onHover: (h: HoverInfo | null) => void
   /** 台灣小地圖滑過的縣市：對應節點亮起 */
   hoverCity?: string | null
+  /** 視角跟立體鑽取共用：3d＝探索、2d＝俯視 */
+  dim: '3d' | '2d'
+  onDim: (dim: '3d' | '2d') => void
   workspace: OpsWorkspaceTools
 }
 type ConeView = 'explore' | 'top'
@@ -850,6 +854,8 @@ function disposeGroup(g: THREE.Object3D) {
 /* =====================================================================
  * 元件
  * ===================================================================== */
+const UP = new THREE.Vector3(0, 1, 0)
+const ROOT_ZOOM: [number, number] = [15, 900]
 const VIEW_DIR: Record<ConeView, THREE.Vector3> = {
   explore: new THREE.Vector3(0, 0.4, 1).normalize(),
   top: new THREE.Vector3(0, 1, 0.001).normalize(),
@@ -858,7 +864,7 @@ const VIEWS = [
   { id: 'explore', name: '探索', icon: Orbit },
   { id: 'top', name: '俯視', icon: CircleDot },
 ] as const
-const recenter = (engine: Engine, viewport: HTMLDivElement, layout: Layout, view: ConeView) => {
+const recenter = (engine: Engine, viewport: HTMLDivElement, layout: Layout, view: ConeView, yaw = 0) => {
   const scoped = layout.path.length > 1
   const width = scoped ? viewport.clientWidth || engine.resolution.x : engine.resolution.x
   const height = scoped ? viewport.clientHeight || engine.resolution.y : engine.resolution.y
@@ -867,21 +873,23 @@ const recenter = (engine: Engine, viewport: HTMLDivElement, layout: Layout, view
   const topTarget = layout.topTarget.clone()
   const meterFocus = !!layout.dial && layout.dial.si >= 0
   const target = view === 'top' ? topTarget : layout.target
-  const direction = VIEW_DIR[view]
+  const direction = VIEW_DIR[view].clone().applyAxisAngle(UP, yaw)
   let distance = view === 'top' ? topDistance * (meterFocus ? 1.17 : 1) : layout.dist
   if (scoped) {
     const branch = focusedBranch(layout)
     const visibleBranch = layout.nodes.filter((p) => branch.has(p.n.key) || (p.par && branch.has(p.par)))
     distance = fitChartWidth(viewport, target, direction, distance, visibleBranch)
   }
-  engine.flyTo(target, distance, direction)
+  // 縮放範圍比照立體鑽取；全台層維持原本的範圍
+  engine.flyTo(target, distance, direction, scoped ? [Math.max(20, distance * 0.55), Math.min(1400, distance * 1.65)] : ROOT_ZOOM)
 }
 
-export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, workspace }: Props) {
+export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, dim, onDim, workspace }: Props) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const eng = useRef<Engine | null>(null)
   const [pages, setPages] = useState<Pages>({})
-  const [view, setView] = useState<ConeView>('top')
+  const view: ConeView = dim === '3d' ? 'explore' : 'top'
+  const setView = (next: ConeView) => onDim(next === 'explore' ? '3d' : '2d')
   // 展示導覽：網址帶 ?tour=電表號 時，俯視 → 探索，每一層轉一圈再往那具電表推進一層
   const pickRef = useRef(onPick); pickRef.current = onPick
   useEffect(() => {
@@ -917,11 +925,7 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
     })()
     return () => { alive = false }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
-  // 行政區標籤、電表翻頁、跨台連線放在沒有淡化節點的那一側
   const where = useMemo(() => whereOf(sel), [sel.city, sel.office, sel.district, sel.dcuId, sel.meterId]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  const [ghostSide, setGhostSide] = useState<GhostSide>(null)
-  const infoSide = sel.meterId || ghostSide === 'left' ? 'right' : 'left'
 
   // 兩個視角共用節點位置和場景，切換視角只更新相機及背景層的對比。
   const issueIndex = useMemo(() => opt.issueOnly ? indexIssues(sel.district ? sel.city : null, sel.district) : null,
@@ -936,20 +940,20 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
     return () => { e.destroy(); eng.current = null }
   }, [])
 
-  // 互動回呼：點選展開、再點一次已選節點收合
-  const cb = useRef({ onPick, onHover, path: L.path }); cb.current = { onPick, onHover, path: L.path }
+  // 互動回呼：點選展開；點目前節點＝回上一層
+  const up = coneUp(sel, L.path)
+  useEscUp(up && (() => onPick(up)))
+  const cb = useRef({ onPick, onHover, setView, up }); cb.current = { onPick, onHover, setView, up }
   useEffect(() => {
     if (!eng.current) return
     eng.current.handlers = {
       pick: (p) => {
-        const { path, onPick } = cb.current
-        const idx = path.findIndex((x) => x.key === p.n.key)
-        if (idx === path.length - 1 && idx > 0) onPick(collapse(path[idx].kind))
-        else onPick(p.n.pick)
+        const { up, onPick } = cb.current
+        if (!p.focus) onPick(p.n.pick)
+        else if (up) onPick(up)
       },
       hover: (h) => cb.current.onHover(h),
-      changeView: (next) => { cb.current.onHover(null); setView(next) },
-      ghostSide: setGhostSide,
+      changeView: (next) => { cb.current.onHover(null); cb.current.setView(next) },
     }
   }, [])
 
@@ -959,10 +963,24 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
   useEffect(() => {
     const e = eng.current; if (!e) return
     const pk = L.path.map((x) => x.key).join('/') + (opt.issueOnly ? `:${opt.issues.offline}/${opt.issues.inbound}` : '')
-    const moved = pk !== lastPathKey.current || view !== lastView.current
+    const samePath = pk === lastPathKey.current
+    const moved = !samePath || view !== lastView.current
     lastPathKey.current = pk; lastView.current = view
-    if (moved && wrapRef.current) recenter(e, wrapRef.current, L, view)
+    // 只切換視角時保留目前轉到的方位
+    if (moved && wrapRef.current) recenter(e, wrapRef.current, L, view, samePath ? e.yaw() : 0)
   }, [L, view, opt.issueOnly, opt.issues])
+  // 直帶換邊後可用寬度改變，重新對準
+  const latest = useRef({ L, view }); latest.current = { L, view }
+  useEffect(() => {
+    const ws = wrapRef.current?.closest('.cone-workspace')
+    if (!ws) return
+    const mo = new MutationObserver(() => {
+      const e = eng.current
+      if (e && wrapRef.current) recenter(e, wrapRef.current, latest.current.L, latest.current.view, e.yaw())
+    })
+    mo.observe(ws, { attributes: true, attributeFilter: ['data-map-docked'] })
+    return () => mo.disconnect()
+  }, [])
 
   useEffect(() => { eng.current?.setView(view) }, [view])
   const aiFocus = useAiFocus((s) => s.focus)
@@ -1030,18 +1048,17 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
       <style>{LABEL_CSS}</style>
       <div ref={wrapRef} className="ops-chart-viewport absolute inset-0" />
 
-      {(sel.district || pagers || (pathDcu && !opt.issueOnly)) && (
-        <OpsSideInfo side={infoSide} summary={workspace.scopeSummary}>
+      {/* 旁欄：跟立體鑽取一樣，縣市以下一律固定在右側 */}
+      {where && (
+        <OpsSideInfo side="right" summary={workspace.scopeSummary}>
           {workspace.pinMap && workspace.cornerMap && <div className="cone-side-map" aria-label="縣市 DCU 連線率">{workspace.cornerMap}</div>}
-          {where && (
-            <div className="cone-where" aria-live="polite">
-              {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
-              {where.pre && <div className="cone-where-trail">{where.pre}</div>}
-              <h2 className={`cone-where-title${sel.dcuId ? ' cc-num' : ''}`}>
-                {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && !sel.meterId && '・'}{t}</span>)}
-              </h2>
-            </div>
-          )}
+          <div className="cone-where" aria-live="polite">
+            {where.trail.length > 0 && <div className="cone-where-trail">{where.trail.join(' · ')}</div>}
+            {where.pre && <div className="cone-where-trail">{where.pre}</div>}
+            <h2 className={`cone-where-title${sel.dcuId ? ' cc-num' : ''}`}>
+              {where.title.split('・').map((t, i) => <span key={t} className="whitespace-nowrap">{i > 0 && !sel.meterId && '・'}{t}</span>)}
+            </h2>
+          </div>
           {sel.district && (
             <button onClick={() => onPick({ district: null, dcuId: null, meterId: null })} className="cone-plain h-9 px-2.5 flex items-center gap-1.5"
               style={{ color: CC.text }}>
@@ -1064,14 +1081,22 @@ export function OpsCone3D({ sel, opt, onChange, onPick, onHover, hoverCity, work
           {!hasIssues(currentIssues) && <p>{opt.issues.offline || opt.issues.inbound ? '此範圍無符合條件的節點' : '請選擇問題類型'}</p>}
         </div>
       )}
-      {dial && <MeterDial dial={dial} onSpin={spin} onPick={onPick} />}
+      {meterFocus && <MeterDial dial={dial} onSpin={spin} onPick={onPick} />}
       {/* 窄畫面有轉盤時，工具列位置靠這個標記判斷（見 commandTree.css） */}
-      {dial && <span hidden className="cone-filters-dial" />}
+      {meterFocus && <span hidden className="cone-filters-dial" />}
     </OpsWorkspace>
   )
 }
 
-/** 再點一次已選節點：收合回上一層 */
+/** 上一層：先取消行政區，再依序收合電表、DCU、區處、縣市；已在全台時沒有上一層 */
+function coneUp(sel: Selection, path: TN[]): Partial<Selection> | null {
+  if (path.length < 2) return null
+  const kind = path[path.length - 1].kind
+  if (sel.district && (kind === 'office' || kind === 'city')) return { district: null, dcuId: null, meterId: null }
+  return collapse(kind)
+}
+
+/** 收合某一層 */
 function collapse(kind: Kind): Partial<Selection> {
   if (kind === 'city') return { city: null, office: null, district: null, dcuId: null, meterId: null }
   if (kind === 'office') return { office: null, district: null, dcuId: null, meterId: null }
@@ -1282,42 +1307,9 @@ export function MeterDial({ dial, onSpin, onPick }: { dial: ConeDial; onSpin: (d
 
 function ConeFilters({ opt, onChange, meterScope }: { opt: ConeOpt; onChange: (opt: ConeOpt) => void; meterScope: boolean }) {
   const tiers: [Health, string][] = [...TIER_LABEL, ['none', '停用']]
-  const issueTypes: [IssueKind, string, string][] = [
-    ['offline', '斷線', RADIAL_COLORS.off], ['inbound', '它台連入', CROSS],
-  ]
-  const changed = opt.up !== DEFAULT_CONE.up || opt.down !== DEFAULT_CONE.down || tiers.some(([key]) => !opt.tiers[key])
   return (
-    <>
-      <SlidingMenu label="顯示範圍" className="cone-scope-menu">
-        <button type="button" data-menu-item="" aria-pressed={!opt.issueOnly} onClick={() => onChange({ ...opt, issueOnly: false })}>全部</button>
-        <button type="button" data-menu-item="" aria-pressed={opt.issueOnly} onClick={() => onChange({ ...opt, issueOnly: true })}>只看問題</button>
-      </SlidingMenu>
-      {opt.issueOnly ? (
-        <SlidingMenu label="問題類型" className="cc-slider-multiple cone-issue-types" hoverOnly>
-          {issueTypes.map(([key, name, color]) => (
-            <button key={key} type="button" data-menu-item="" aria-pressed={opt.issues[key]}
-              onClick={() => onChange({ ...opt, issues: { ...opt.issues, [key]: !opt.issues[key] } })}>
-              <i style={{ background: color }} />{name}
-            </button>
-          ))}
-        </SlidingMenu>
-      ) : <>
-      <TierFilter tiers={opt.tiers} onChange={(next) => onChange({ ...opt, tiers: next })}
-        options={tiers.map(([key, name]) => [key, meterScope && key === 'warn' ? '注意／歸屬錯誤' : name])} />
-      <div className="cone-filter-header">
-        {([['上游', 'up', [1, 2, 3, 4]], ['下游', 'down', [1, 2]]] as const).map(([label, key, levels]) => (
-          <div className="cone-filter-depth" key={key}>
-            <span>{label}</span>
-            <SlidingMenu label={label} className="cc-slider-numbers">
-              {levels.map((n) => <button key={n} type="button" aria-label={`${n} 層`} data-menu-item="" aria-pressed={opt[key] === n}
-                onClick={() => onChange({ ...opt, [key]: n })}>{n}</button>)}
-            </SlidingMenu>
-          </div>
-        ))}
-        {changed && <button type="button" className="ml-auto" onClick={() => onChange(DEFAULT_CONE)}>重設</button>}
-      </div>
-      </>}
-    </>
+    <TierFilter tiers={opt.tiers} onChange={(next) => onChange({ ...opt, tiers: next })}
+      options={tiers.map(([key, name]) => [key, meterScope && key === 'warn' ? '注意／歸屬錯誤' : name])} />
   )
 }
 
@@ -1364,15 +1356,12 @@ function ConeLegend() {
 
 function ConeHelp() {
   const items: [string, string][] = [
-    ['左右滑動', '探索與俯視都可整圈左右轉，放開後慢慢停下（全台到電表每一層）'],
-    ['觸控：單指左右滑', '同上，整圈轉動；雙指縮放'],
-    ['左鍵斜向拖曳', '平移圖面'],
-    ['左鍵往下／往上拖曳', '探索往下拖轉到俯視，俯視往上拖回探索'],
-    ['Shift＋左鍵拖曳', '在探索視角旋轉（全台至 DCU 層）'],
-    ['滾輪', '縮放'],
-    ['探索時往下滑', '切到俯視，接著可用滾輪縮放'],
-    ['點節點', '展開下一層；再點一次已選節點收合'],
-    ['雙擊節點', '鏡頭對準該節點'],
+    ['左右拖曳／兩指左右滑', '整圈旋轉，放開後慢慢停下'],
+    ['左鍵往下／往上拖曳', '探索往下拖到俯視，俯視往上拖回探索'],
+    ['右鍵拖曳', '在探索視角調整角度'],
+    ['滾輪', '在限制範圍內縮放'],
+    ['點節點', '展開下一層；點目前節點回上一層'],
+    ['Esc／層級路徑', '回上一層；點 OpenHES 標誌回全台'],
     ['電表層：轉盤／← →', '切換電表，長按可連續切換'],
   ]
   return (
@@ -1406,15 +1395,14 @@ const LABEL_CSS = `
 /* =====================================================================
  * three.js 引擎（淺色、無光暈）
  * ===================================================================== */
-/** 淡化的同層節點落在畫面哪一側（null＝沒有或兩側都有） */
-type GhostSide = 'left' | 'right' | null
-
 interface Engine {
-  handlers: { pick: (p: PN) => void; hover: (h: HoverInfo | null) => void; changeView: (view: ConeView) => void; ghostSide: (side: GhostSide) => void }
+  handlers: { pick: (p: PN) => void; hover: (h: HoverInfo | null) => void; changeView: (view: ConeView) => void }
   resolution: THREE.Vector2
   setContent: (L: Layout) => void
   setHighlight: (p: THREE.Vector3 | null, r: number) => void
-  flyTo: (target: THREE.Vector3, dist: number, dir: THREE.Vector3 | null) => void
+  flyTo: (target: THREE.Vector3, dist: number, dir: THREE.Vector3 | null, zoom?: [number, number]) => void
+  /** 目前轉到的水平方位（弧度） */
+  yaw: () => number
   setView: (view: ConeView) => void
   setMeterFocus: (active: boolean) => void
   setAi: (focus: AiFocus | null) => void
@@ -1439,7 +1427,8 @@ function createEngine(host: HTMLDivElement): Engine {
   camera.position.set(0, 60, 160)
   const controls = new OrbitControls(camera, renderer.domElement)
   controls.enableDamping = true; controls.dampingFactor = 0.1
-  controls.minDistance = 15; controls.maxDistance = 900; controls.screenSpacePanning = true
+  controls.minDistance = ROOT_ZOOM[0]; controls.maxDistance = ROOT_ZOOM[1]
+  controls.enablePan = false // 中心點固定：不能把圖拖走，只能旋轉、縮放、切換視角
   controls.mouseButtons.LEFT = THREE.MOUSE.PAN
 
   const resolution = new THREE.Vector2(1, 1)
@@ -1458,7 +1447,9 @@ function createEngine(host: HTMLDivElement): Engine {
   let entering = false
   let tween: { t0: number; fromT: THREE.Vector3; toT: THREE.Vector3; fromP: THREE.Vector3; toP: THREE.Vector3 } | null = null
   // 手動拖曳或縮放時由使用者接手鏡頭。
-  controls.addEventListener('start', () => { tween = null })
+  let zoom = ROOT_ZOOM
+  const stopTween = () => { tween = null; [controls.minDistance, controls.maxDistance] = zoom }
+  controls.addEventListener('start', stopTween)
 
   const resize = () => {
     const w = host.clientWidth || 1, h = host.clientHeight || 1
@@ -1497,25 +1488,34 @@ function createEngine(host: HTMLDivElement): Engine {
   }
   const el = renderer.domElement
   el.style.cursor = 'grab'
-  type Tilt = { view: ConeView; target: THREE.Vector3; direction: THREE.Vector3; distance: number; progress: number }
-  type MouseDrag = { mode: 'undecided' | 'pan' | 'tilt' | 'spin'; lastX: number; lastY: number; tilt?: Tilt }
+  type Tilt = { view: ConeView; target: THREE.Vector3; direction: THREE.Vector3; distance: number; progress: number; toward: THREE.Vector3 }
+  type MouseDrag = { mode: 'undecided' | 'tilt' | 'spin' | 'orbit'; lastX: number; lastY: number; tilt?: Tilt }
   let down: { id: number; x: number; y: number; dragged: boolean; mouse?: MouseDrag } | null = null
-  const panOffset = new THREE.Vector3()
-  const panUp = new THREE.Vector3()
+  const orbitOff = new THREE.Vector3(), orbitSpherical = new THREE.Spherical()
   const tiltDirection = new THREE.Vector3()
   // 探索視角左右滑動＝繞著中心軸轉整圈；放開後帶一點慣性慢慢停下
-  const UP = new THREE.Vector3(0, 1, 0), spinOffset = new THREE.Vector3()
+  const spinOffset = new THREE.Vector3()
   let spinVel = 0
   let turn: { t0: number; ms: number; done: number; resolve: () => void } | null = null
   const spin = (angle: number) => {
     spinOffset.copy(camera.position).sub(controls.target).applyAxisAngle(UP, angle)
     camera.position.copy(controls.target).add(spinOffset)
   }
+  const yaw = () => Math.atan2(camera.position.x - controls.target.x, camera.position.z - controls.target.z)
   const moveMouse = (drag: MouseDrag, dx: number, dy: number, x: number, y: number) => {
+    if (drag.mode === 'orbit') {
+      stopTween()
+      orbitSpherical.setFromVector3(orbitOff.copy(camera.position).sub(controls.target))
+      orbitSpherical.theta -= (x - drag.lastX) * 0.006
+      orbitSpherical.phi = THREE.MathUtils.clamp(orbitSpherical.phi - (y - drag.lastY) * 0.005, THREE.MathUtils.degToRad(14), THREE.MathUtils.degToRad(78))
+      camera.position.copy(controls.target).add(orbitOff.setFromSpherical(orbitSpherical))
+      drag.lastX = x
+      drag.lastY = y
+      return
+    }
     const towardNext = view === 'explore' ? dy : -dy
     if (drag.mode === 'undecided') {
       if (Math.hypot(dx, dy) < 9) return
-      tween = null
       if (towardNext > 0 && Math.abs(dy) > Math.abs(dx) * 1.45) {
         drag.mode = 'tilt'
         drag.tilt = {
@@ -1524,33 +1524,27 @@ function createEngine(host: HTMLDivElement): Engine {
           direction: camera.position.clone().sub(controls.target).normalize(),
           distance: camera.position.distanceTo(controls.target),
           progress: 0,
+          toward: VIEW_DIR[view === 'explore' ? 'top' : 'explore'].clone().applyAxisAngle(UP, yaw()),
         }
       } else if (Math.abs(dx) > Math.abs(dy) * 1.2) {
         drag.mode = 'spin'
-      } else {
-        drag.mode = 'pan'
-      }
+      } else return
+      stopTween()
     }
     if (drag.tilt) {
       const tilt = drag.tilt
       const travel = tilt.view === 'top' ? dy : -dy
       tilt.progress = THREE.MathUtils.clamp((travel - 9) / 128, 0, 1)
-      tiltDirection.copy(tilt.direction).lerp(VIEW_DIR[tilt.view], tilt.progress).normalize()
+      tiltDirection.copy(tilt.direction).lerp(tilt.toward, tilt.progress).normalize()
       camera.position.copy(tilt.target).addScaledVector(tiltDirection, tilt.distance)
     } else if (drag.mode === 'spin') {
       const a = -(x - drag.lastX) * 0.006
       spin(a); spinVel = a
-    } else {
-      const unitsPerPixel = camera.position.distanceTo(controls.target) / focalLength()
-      panOffset.setFromMatrixColumn(camera.matrixWorld, 0).multiplyScalar((drag.lastX - x) * unitsPerPixel)
-      panUp.setFromMatrixColumn(camera.matrixWorld, 1).multiplyScalar((y - drag.lastY) * unitsPerPixel)
-      panOffset.add(panUp)
-      controls.target.add(panOffset)
-      camera.position.add(panOffset)
     }
     drag.lastX = x
     drag.lastY = y
   }
+  let hover: string | null = null
   const onMove = (e: PointerEvent) => {
     if (down?.id === e.pointerId) {
       const dx = e.clientX - down.x, dy = e.clientY - down.y
@@ -1559,6 +1553,7 @@ function createEngine(host: HTMLDivElement): Engine {
       return
     }
     const p = pickAt(e.clientX, e.clientY)
+    hover = p?.n.key ?? null
     el.style.cursor = p ? 'pointer' : 'grab'
     eng.handlers.hover(p ? {
       x: e.clientX, y: e.clientY, title: `${KIND_LABEL[p.n.kind]}・${p.n.kind === 'meter' ? p.n.key : p.n.label}`,
@@ -1569,15 +1564,17 @@ function createEngine(host: HTMLDivElement): Engine {
   const onDown = (e: PointerEvent) => {
     if (!e.isPrimary) return
     const direct = e.pointerType === 'mouse' && e.button === 0 && !e.shiftKey && !e.ctrlKey && !e.metaKey
-    if (direct) {
-      // 先由這裡判定平移或傾斜，再由同一個相機處理拖曳。
+    const orbit = e.pointerType === 'mouse' && e.button === 2 && view === 'explore'
+    if (direct || orbit) {
+      // 左鍵判定傾斜／水平旋轉；右鍵在安全角度內自由調整視角。
+      e.preventDefault()
       e.stopImmediatePropagation()
       el.setPointerCapture(e.pointerId)
     }
     spinVel = 0
     down = {
       id: e.pointerId, x: e.clientX, y: e.clientY, dragged: false,
-      mouse: direct ? { mode: 'undecided', lastX: e.clientX, lastY: e.clientY } : undefined,
+      mouse: orbit ? { mode: 'orbit', lastX: e.clientX, lastY: e.clientY } : direct ? { mode: 'undecided', lastX: e.clientX, lastY: e.clientY } : undefined,
     }
     el.style.cursor = 'grabbing'
     eng.handlers.hover(null)
@@ -1603,50 +1600,54 @@ function createEngine(host: HTMLDivElement): Engine {
     }
     finish(e, true)
   }
-  const onDbl = (e: MouseEvent) => { if (!controls.enableRotate) return; const p = pickAt(e.clientX, e.clientY); if (p) eng.flyTo(p.p.clone(), camera.position.distanceTo(controls.target) * 0.7, null) }
-  const onLeave = () => eng.handlers.hover(null)
-  let wheelAt = -Infinity
-  let wheelTravel = 0
-  let switchingGesture = false
-  const onViewWheel = (event: WheelEvent) => {
-    if (event.ctrlKey || event.metaKey) return
-    if (down?.mouse) { event.preventDefault(); event.stopImmediatePropagation(); return }
-    const now = performance.now()
-    if (now - wheelAt > 180) { wheelTravel = 0; switchingGesture = false }
-    if (!switchingGesture && (view !== 'explore' || event.deltaY <= 0 || Math.abs(event.deltaX) > event.deltaY)) return
-    wheelAt = now
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    if (switchingGesture) return
-    wheelTravel += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? resolution.y : 1)
-    if (wheelTravel >= 24) {
-      switchingGesture = true
-      eng.handlers.changeView('top')
-    }
+  const onLeave = () => { hover = null; eng.handlers.hover(null) }
+  const onContextMenu = (e: MouseEvent) => e.preventDefault()
+  // 觸控板兩指左右滑＝旋轉；上下滑（滾輪）交給相機縮放
+  const onWheel = (e: WheelEvent) => {
+    if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return
+    e.preventDefault(); e.stopImmediatePropagation()
+    if (down) return
+    stopTween(); spinVel = 0
+    spin(-e.deltaX * 0.004)
   }
   el.addEventListener('pointermove', onMove); el.addEventListener('pointerdown', onDown, true); el.addEventListener('pointerup', onUp)
   el.addEventListener('pointercancel', onCancel); el.addEventListener('lostpointercapture', onCancel)
-  el.addEventListener('dblclick', onDbl); el.addEventListener('pointerleave', onLeave)
-  el.addEventListener('wheel', onViewWheel, { capture: true, passive: false })
+  el.addEventListener('contextmenu', onContextMenu); el.addEventListener('pointerleave', onLeave)
+  el.addEventListener('wheel', onWheel, { capture: true, passive: false })
 
   const clock = new THREE.Clock()
   let raf = 0
-  // 每 250ms 看一次淡化節點投影到畫面的平均 x，判斷它們在左還是右
-  let ghostPts: THREE.Vector3[] = [], lastSide: GhostSide = null, lastSideCheck = 0
-  const tmpV = new THREE.Vector3()
-  const checkGhostSide = (now: number) => {
-    if (now - lastSideCheck < 250) return
-    lastSideCheck = now
-    let sum = 0, n = 0
-    for (const p of ghostPts) {
-      tmpV.copy(p).project(camera)
-      // 只算畫面裡看得到的淡化節點
-      if (tmpV.z > 1 || Math.abs(tmpV.x) > 1 || Math.abs(tmpV.y) > 1) continue
-      sum += tmpV.x; n++
+  // 高亮：小地圖滑過的縣市優先，其次是左邊排行圖滑過或選取的節點
+  let ext: { p: THREE.Vector3; r: number } | null = null, roseHot: string | null = null
+  const paintHl = () => {
+    const rose = roseHot ? content?.pickables.find((p) => p.n.key === roseHot) : undefined
+    const h = ext ?? (rose ? { p: rose.end ?? rose.p, r: rose.r } : null)
+    hl.visible = !!h
+    if (h) { hl.position.copy(h.p); hlR = Math.max(h.r, 1) }
+  }
+  const onRoseHot = (e: Event) => { roseHot = (e as CustomEvent<string | null>).detail; paintHl() }
+  window.addEventListener('ops-rose-hot', onRoseHot)
+  // 把下一層各節點在畫面上的方位角告訴左邊的排行圖（跟立體鑽取用同一個事件）
+  let lastSig = '', version = 0
+  const publishOrient = () => {
+    if (!content) return
+    const a0 = yaw(), sig = `${version}|${a0.toFixed(3)}|${hover}`
+    if (sig === lastSig) return
+    lastSig = sig
+    const nodes = content.pickables, focus = nodes.find((p) => p.focus)
+    if (!focus) return
+    const kidsOf = (key: string) => nodes.filter((p) => p.par === key && !p.ghost && !p.peer)
+    let center = focus, kids = kidsOf(focus.n.key)
+    if (!kids.length) {
+      const parent = nodes.find((p) => p.n.key === focus.par)
+      if (parent) { center = parent; kids = kidsOf(parent.n.key) }
     }
-    const m = n ? sum / n : 0
-    const side: GhostSide = n === 0 ? null : m > 0.15 ? 'right' : m < -0.15 ? 'left' : null
-    if (side !== lastSide) { lastSide = side; eng.handlers.ghostSide(side) }
+    const cy = Math.cos(a0), sy = Math.sin(a0), c = center.end!
+    const angles = kids.map((p) => {
+      const x = p.end!.x - c.x, z = p.end!.z - c.z
+      return { key: p.n.key, label: p.n.label, a: Math.atan2(x * sy + z * cy, x * cy - z * sy) }
+    })
+    window.dispatchEvent(new CustomEvent('ops-drill-orient', { detail: { scene: center.n.key, angles, focus: hover } }))
   }
   const loop = () => {
     raf = requestAnimationFrame(loop)
@@ -1655,7 +1656,7 @@ function createEngine(host: HTMLDivElement): Engine {
       const k = Math.min(1, (performance.now() - tween.t0) / 1000), e = 1 - Math.pow(1 - k, 3)
       controls.target.lerpVectors(tween.fromT, tween.toT, e)
       camera.position.lerpVectors(tween.fromP, tween.toP, e)
-      if (k >= 1) tween = null
+      if (k >= 1) stopTween()
     }
     // 霧跟著鏡頭距離走：焦點附近清楚、背後的圈淡出
     const d = camera.position.distanceTo(controls.target)
@@ -1673,7 +1674,7 @@ function createEngine(host: HTMLDivElement): Engine {
     }
     if (hl.visible) { const q = (t * 1.3) % 1; hlRing.scale.setScalar(hlR * (1.6 + q * 3)); hlMat.opacity = 1 - q; hlDisc.scale.setScalar(hlR * 4.2) }
     controls.update()
-    checkGhostSide(now)
+    publishOrient()
     renderer.render(scene, camera)
     content?.labels.forEach(({ object, radius, context, origin, dim }) => {
       const depth = placeLabel(object, object.position, radius, origin)
@@ -1686,7 +1687,7 @@ function createEngine(host: HTMLDivElement): Engine {
 
   let aiFocus: AiFocus | null = null
   const eng: Engine = {
-    handlers: { pick: () => {}, hover: () => {}, changeView: () => {}, ghostSide: () => {} },
+    handlers: { pick: () => {}, hover: () => {}, changeView: () => {} },
     resolution,
     setContent(L) {
       // 留下的節點從目前位置（可能還在動畫中）接著滑；消失的節點交給 exit 縮回
@@ -1701,14 +1702,17 @@ function createEngine(host: HTMLDivElement): Engine {
       content = b; scene.add(b.group); entering = true
       b.styleView(view)
       b.light(aiFocus)
-      // 淡化的背景節點（上一層的其他分支），俯視時以 22% 透明度顯示
-      ghostPts = [...b.contextPoints]
+      version++; hover = null; paintHl()
     },
     setHighlight(p, r) {
-      hl.visible = !!p
-      if (p) { hl.position.copy(p); hlR = Math.max(r, 1) }
+      ext = p ? { p, r } : null
+      paintHl()
     },
-    flyTo(target, dist, dir) {
+    yaw,
+    flyTo(target, dist, dir, range) {
+      if (range) zoom = range
+      // 飛行途中先放寬縮放範圍，到定位才套用，鏡頭才不會跳一下
+      ;[controls.minDistance, controls.maxDistance] = [1, 4000]
       const d = dir ? dir.clone().normalize() : camera.position.clone().sub(controls.target).normalize()
       tween = { t0: performance.now(), fromT: controls.target.clone(), toT: target.clone(), fromP: camera.position.clone(), toP: target.clone().add(d.multiplyScalar(dist)) }
     },
@@ -1725,7 +1729,9 @@ function createEngine(host: HTMLDivElement): Engine {
     },
     destroy() {
       el.removeEventListener('pointerdown', onDown, true)
-      el.removeEventListener('wheel', onViewWheel, true)
+      el.removeEventListener('wheel', onWheel, true)
+      window.removeEventListener('ops-rose-hot', onRoseHot)
+      window.dispatchEvent(new CustomEvent('ops-drill-orient', { detail: null }))
       cancelAnimationFrame(raf); ro.disconnect(); controls.dispose()
       if (content) disposeGroup(content.group)
       if (exit) disposeGroup(exit.group)
