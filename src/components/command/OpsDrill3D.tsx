@@ -1156,20 +1156,22 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
+  // 上一層是全台時不放返回鈕：點左上角 OpenHES 標誌就回全台（Esc 仍可用）
+  const showBack = !!up && upName !== '全台'
   const [backHint, setBackHint] = useState(false)
   useEffect(() => {
-    if (atRoot || backHint) return
+    if (!showBack || backHint) return
     let seen = false
     try { seen = localStorage.getItem(BACK_HINT_KEY) === '1'; localStorage.setItem(BACK_HINT_KEY, '1') } catch { /* 無痕模式：每次都提示 */ }
     if (seen) return
     setBackHint(true)
-  }, [atRoot]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [showBack]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!backHint) return
     const id = setTimeout(() => setBackHint(false), BACK_HINT_MS)
     return () => clearTimeout(id)
   }, [backHint])
-  const back = up && (
+  const back = showBack && (
     <span className="dr-back-wrap">
       <button type="button" className="dr-back" onClick={() => { setBackHint(false); goUp() }} title="回上一層（Esc）" aria-keyshortcuts="Escape">
         <ArrowLeft size={14} />回 {upName}
@@ -1180,7 +1182,7 @@ export function OpsDrill3D({ sel, onPick, onHover, hoverCity, dim, onDim, worksp
 
   return (
     <OpsWorkspace {...workspace} label="立體鑽取" onPick={onPick} crumbs={crumbs} back={back}
-      help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回。</p><p>按住左鍵，探索往下拖到俯視，俯視往上拖回探索。也可用視角按鈕切換。</p><p>左右拖曳或用觸控板兩指左右滑可旋轉；右鍵拖曳可調整視角；滾輪可在限制範圍內縮放。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
+      help={<div className="space-y-2"><p>點選節點鑽進下一層。按左上「回上一層」、Esc、點中心或層級路徑可返回；點 OpenHES 標誌回全台。</p><p>按住左鍵，探索往下拖到俯視，俯視往上拖回探索。也可用視角按鈕切換。</p><p>左右拖曳或用觸控板兩指左右滑可旋轉；右鍵拖曳可調整視角；滾輪可在限制範圍內縮放。</p><p>電表層可用轉盤或方向鍵切換，長按可連續切換。</p></div>}
       legend={<DrillLegend root={S.key === 'root'} />}
       filters={<TierFilter tiers={tiers} options={TIERS} onChange={setTiers} />}
       camera={<SlidingMenu label="立體鑽取視角" className="cone-view-switch">

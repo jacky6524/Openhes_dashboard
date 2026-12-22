@@ -7,10 +7,11 @@ import { classifySeverity, dcuById, meterById } from '@/data/dcuFleet'
 import { meterHealth, officeLabel, type Health, type RankRow, type ScopeKpi, type Selection } from '@/data/commandCenter'
 import { useAiFocus } from './aiFocus'
 import { HEALTH_LABEL } from './ccTheme'
-import { OpsForceGraph, type GraphNode } from './OpsForceGraph'
+import { OpsAIChart } from './OpsAIChart'
+import type { ChartData, Item } from './aiChartKit'
 
 const CHAR_MS = 28
-interface Analysis { text: string; center: string; nodes: GraphNode[] }
+interface Analysis { text: string; chart: ChartData | null }
 interface Props { sel: Selection; kpi: ScopeKpi; rank: { rows: RankRow[]; kind: string } }
 
 const n = (v: number) => v.toLocaleString()
@@ -19,40 +20,35 @@ const plain = (s: string) => s.replace(/\(\d+\)$/, '')
 /** 整段說明只在最後用一個句點 */
 const say = (...parts: (string | false | 0 | null | undefined)[]) => parts.filter(Boolean).join('，') + '。'
 
-const pickRows = (rows: RankRow[]) => rows.map(({ key, name }) => ({ key, name }))
-/** 一張圖最多畫幾個點；其餘看排行表 */
-const MAX_NODES = 10, MAX_METERS = 7
+/** 每一排的名稱：電表看連線狀態，其他看連線分級 */
+const METER_ROWS: Record<Health, string> = { off: '斷線', alert: '異常', warn: '歸屬錯', normal: '連線', none: '停用' }
 
-/** DCU：電表分成連線／斷線／停用三組，斷線的再逐具接出來 */
-function meterGraph(rows: RankRow[], current: string | null): GraphNode[] {
-  const group = (id: string, label: string, health: Health, hit: (r: RankRow) => boolean) => {
-    const list = rows.filter(hit)
-    return { id, label: `${label} ${n(list.length)} 具`, detail: `${n(list.length)} 具電表`, health, size: list.length / Math.max(1, rows.length), rows: pickRows(list), list }
-  }
-  const groups = [
-    group('off', '斷線', 'off', (r) => r.health === 'off'),
-    group('on', '連線', 'normal', (r) => r.health !== 'off' && r.health !== 'none'),
-    group('none', '停用', 'none', (r) => r.health === 'none'),
-  ].filter((g) => g.list.length)
-  return groups.flatMap(({ list, ...g }) => {
-    const one = list.filter((r) => r.key === current)
-    const kids = g.id === 'off' ? [...one, ...list.filter((r) => r.key !== current)].slice(0, MAX_METERS) : one
-    return [g, ...kids.map((r): GraphNode => ({ id: r.key, label: '…' + r.name.slice(-4), detail: `${r.name} ${HEALTH_LABEL[r.health]}`, health: r.health, size: 0, parent: g.id, current: r.key === current, rows: pickRows([r]) }))]
-  })
-}
+const span = (mins: number) => (mins < 60 ? `${mins} 分` : mins < 1440 ? `${Math.round(mins / 60)} 小時` : `${(mins / 1440).toFixed(1)} 天`)
 
-/** 縣市／區處／行政區／DCU：最差的幾個，圓點越大斷線越多 */
-function rankGraph(rows: RankRow[], kind: string): GraphNode[] {
-  const list = rows.filter((r) => r.health !== 'none').slice(0, MAX_NODES)
-  const off = (r: RankRow) => Math.round((r.count * (100 - r.rate)) / 100), max = Math.max(1, ...list.map(off))
-  return list.map((r) => ({
-    id: r.key, label: plain(r.name), health: r.health, size: off(r) / max, rows: pickRows([r]),
-    detail: r.health === 'off' ? '斷線' : `連線率 ${r.rate.toFixed(1)}%，斷線 ${n(off(r))} ${kind === 'dcu' ? '具電表' : '台 DCU'}`,
+/** 圖表資料：排行列（已由差到好）換算成各種圖共用的格式 */
+function chartOf(rank: Props['rank'], current: string | null, center: string, rate: number): ChartData {
+  const meter = rank.kind === 'meter', unit = rank.kind === 'dcu' ? '具電表' : '台 DCU'
+  const rows = rank.rows.filter((r) => meter || r.count > 0)
+  const off = (r: RankRow) => Math.round((r.count * (100 - r.rate)) / 100)
+  const mins = (r: RankRow) => meterById.get(r.key)?.lastMins ?? 0, lp = (r: RankRow) => meterById.get(r.key)?.lastLpMins ?? 0
+  const live = rows.filter((r) => r.health !== 'none')
+  const max = (f: (r: RankRow) => number) => Math.max(1e-6, ...live.map(f))
+  const mOff = max(off), mA = max(meter ? mins : (r) => 100 - r.rate), mB = max(meter ? lp : (r) => r.count)
+  const items = rows.map((r): Item => ({
+    key: r.key, name: r.name, label: meter ? '…' + r.name.slice(-4) : plain(r.name), health: r.health, current: r.key === current,
+    count: r.count, off: off(r), rate: r.rate, weight: meter ? 0.4 : off(r) / mOff,
+    a: Math.min(1, (meter ? mins(r) : 100 - r.rate) / mA), b: Math.min(1, (meter ? lp(r) : r.count) / mB),
+    aT: meter ? span(mins(r)) : `${(100 - r.rate).toFixed(1)}%`, bT: meter ? span(lp(r)) : n(r.count),
+    detail: meter ? `${METER_ROWS[r.health]}，${span(mins(r))}前連線` : r.health === 'off' ? '斷線' : `連線率 ${r.rate.toFixed(1)}%，斷線 ${n(off(r))} ${unit}`,
   }))
+  // 同一種狀態裡，越嚴重的排越前面
+  const sev: Record<Health, number> = { off: 0, alert: 1, warn: 2, normal: 3, none: 4 }
+  items.sort((x, y) => sev[x.health] - sev[y.health] || y.a - x.a)
+  return { items, meter, center, labels: meter ? METER_ROWS : HEALTH_LABEL, rate, dims: meter ? ['未連線', 'LP 延遲'] : ['斷線率', rank.kind === 'dcu' ? '電表數' : 'DCU 數'] }
 }
 
 function analyse(sel: Selection, kpi: ScopeKpi, rank: Props['rank']): Analysis {
-  if (!kpi.dcuTotal) return { text: say('目前的案別區處篩選沒有任何 DCU', '無法分析'), center: '', nodes: [] }
+  if (!kpi.dcuTotal) return { text: say('目前的案別區處篩選沒有任何 DCU', '無法分析'), chart: null }
 
   const meter = sel.meterId ? meterById.get(sel.meterId) : undefined
   const dcu = sel.dcuId ? dcuById.get(sel.dcuId) : undefined
@@ -64,14 +60,14 @@ function analyse(sel: Selection, kpi: ScopeKpi, rank: Props['rank']): Analysis {
         : others > 0 ? `同一台 DCU 另有 ${n(others)} 具斷線，建議一併檢查` : '同一台 DCU 的其他電表都正常，建議檢查這具電表')
       : h === 'warn' ? say('這具電表連線中但歸屬錯誤', `應屬 ${meter.expectedDcuId}`, `實際連到 ${meter.dcuId}`, '建議核對白名單')
       : say('這具電表連線正常', `最後連線 ${meter.last}`, others > 0 && `同一台 DCU 有 ${n(others)} 具電表斷線`)
-    return { text, center: sel.dcuId ?? '', nodes: meterGraph(rank.rows, sel.meterId) }
+    return { text, chart: chartOf(rank, sel.meterId, sel.dcuId ?? '', kpi.meterRate) }
   }
   if (dcu) {
     const mis = kpi.misassigned > 0 && `另有 ${n(kpi.misassigned)} 具歸屬錯誤，建議核對白名單`
     const text = !dcu.online ? say('這台 DCU 斷線', `最後連線 ${dcu.lastSeen}`, `底下 ${n(kpi.meterOffline)} 具電表斷線`, '建議優先檢查這台 DCU', mis)
       : say(dcu.state === 'disabled' ? '這台 DCU 已停用' : '這台 DCU 本身連線中',
         kpi.meterOffline ? `底下 ${n(kpi.meterTotal)} 具電表有 ${n(kpi.meterOffline)} 具斷線，連線率 ${kpi.meterRate.toFixed(1)}%，屬於${HEALTH_LABEL[classifySeverity(kpi.meterRate / 100)]}` : '底下電表全部連線', mis)
-    return { text, center: sel.dcuId ?? '', nodes: meterGraph(rank.rows, sel.meterId) }
+    return { text, chart: chartOf(rank, sel.meterId, sel.dcuId ?? '', kpi.meterRate) }
   }
 
   const scope = [sel.city ?? '全台', sel.office && plain(officeLabel(sel.office)), sel.district].filter(Boolean).pop()
@@ -80,11 +76,11 @@ function analyse(sel: Selection, kpi: ScopeKpi, rank: Props['rank']): Analysis {
   const text = say(`${scope} DCU 連線率 ${kpi.dcuRate.toFixed(1)}%`, `屬於${HEALTH_LABEL[health]}`,
     kpi.dcuOffline ? `共 ${n(kpi.dcuOffline)} 台 DCU、${n(kpi.meterOffline)} 具電表斷線` : `DCU 全部連線，${n(kpi.meterOffline)} 具電表斷線`,
     worst.length > 0 && `建議優先處理${worst.map((r) => plain(r.name)).join('、')}`)
-  return { text, center: scope ?? '', nodes: rankGraph(rank.rows, rank.kind) }
+  return { text, chart: chartOf(rank, null, scope ?? '', kpi.dcuRate) }
 }
 
 export function OpsAIAgent({ sel, kpi, rank }: Props) {
-  const { text, center, nodes } = useMemo(() => analyse(sel, kpi, rank), [sel, kpi, rank])
+  const { text, chart } = useMemo(() => analyse(sel, kpi, rank), [sel, kpi, rank])
   const { focus, setFocus } = useAiFocus()
   // 換到別的點就取消突顯
   useEffect(() => () => setFocus(null), [text, setFocus])
@@ -92,7 +88,7 @@ export function OpsAIAgent({ sel, kpi, rank }: Props) {
     <section className="ops-ai-card">
       <h2 className="ops-sec-title">AI Agent</h2>
       <TypedText key={text} text={text} />
-      {nodes.length > 0 && <OpsForceGraph center={center} nodes={nodes} focus={focus} onFocus={(g) => setFocus(g && { id: g.id, rows: g.rows })} />}
+      {chart && chart.items.length > 0 && <OpsAIChart key={'c' + text} d={chart} focus={focus} onFocus={setFocus} />}
     </section>
   )
 }

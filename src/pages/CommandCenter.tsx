@@ -167,6 +167,7 @@ function CommandCenterBody() {
   const rootCls = full ? 'fixed inset-0 z-50' : 'h-full min-h-[640px] relative'
   // 操作版：不放標題列，改成點左側中間的 OpenHES 標誌打開全畫面選單
   const [menuOpen, setMenuOpen] = useState(false)
+  const atHome = !sel.city && !sel.office && !sel.district && !sel.dcuId && !sel.meterId
   const logoRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const closeMenu = () => { setMenuOpen(false); requestAnimationFrame(() => logoRef.current?.focus()) }
@@ -230,10 +231,12 @@ function CommandCenterBody() {
       </div>
       )}
 
-      {/* OpenHES 標誌只在全台層出現 */}
-      {ops && !menuOpen && !sel.city && !sel.office && !sel.district && !sel.dcuId && !sel.meterId && (
-        <button ref={logoRef} type="button" className="cc-side-logo" onClick={() => setMenuOpen(true)}
-          aria-haspopup="dialog" aria-expanded={false} title="打開選單">
+      {/* OpenHES 標誌：全台層在左側中間，點了開選單；縣市以下移到左上角，點了回首頁（全台層） */}
+      {ops && !menuOpen && (
+        <button ref={logoRef} type="button" className="cc-side-logo" data-corner={atHome ? undefined : ''}
+          onClick={() => (atHome ? setMenuOpen(true) : pick(EMPTY))}
+          aria-haspopup={atHome ? 'dialog' : undefined} aria-expanded={atHome ? false : undefined}
+          aria-label={atHome ? 'OpenHES，打開選單' : 'OpenHES，回到首頁'} title={atHome ? '打開選單' : '回到首頁'}>
           <img src={openhesLogo} alt="OpenHES" />
         </button>
       )}

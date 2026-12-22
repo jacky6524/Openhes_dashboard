@@ -185,6 +185,9 @@ function Stat({ color, label, value, unit, warn }: { color: string; label: strin
 function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: string }) {
   const [span, setSpan] = useState<'週' | '月' | '季' | '年'>('月')
   const n = { 週: 7, 月: 30, 季: 13, 年: 12 }[span]
+  // 點選的紅點；換區間或換範圍後 key 對不上，自動取消
+  const [picked, setPicked] = useState<string | null>(null)
+  const keyOf = (i: number) => `${seed}|${span}|${i}`
   const pts = useMemo(() => {
     let h = 0; for (const ch of seed + span) h = (h * 31 + ch.charCodeAt(0)) >>> 0
     const rnd = () => { h = (h * 1103515245 + 12345) >>> 0; return (h >>> 8) / 16777216 }
@@ -200,6 +203,13 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
   for (const i of [...pts.keys()].sort((a, b) => pts[a] - pts[b])) { if (lows.every((j) => Math.abs(j - i) >= 3)) lows.push(i); if (lows.length === 3) break }
   const labels = { 週: ['一', '二', '三', '四', '五', '六', '日'], 月: Array.from({ length: 30 }, (_, i) => String(i + 1).padStart(2, '0')), 季: Array.from({ length: 13 }, (_, i) => `W${i + 1}`), 年: Array.from({ length: 12 }, (_, i) => `${i + 1}月`) }[span]
   const step = Math.ceil(n / 8)
+  const sel = lows.find((i) => keyOf(i) === picked)
+  const nameOf = (i: number) => span === '週' ? `週${labels[i]}` : span === '月' ? `${labels[i]} 日` : labels[i]
+  const tipOf = (i: number) => {
+    const d = i > 0 ? pts[i] - pts[i - 1] : null
+    return `${nameOf(i)}　${pts[i].toFixed(1)}%${d === null ? '' : `　${d < 0 ? '▼' : '▲'} ${Math.abs(d).toFixed(1)}`}`
+  }
+  const TIP_W = 132
   return (
     <div className="pt-3 shrink-0">
       <div className="flex items-center">
@@ -223,6 +233,24 @@ function Trend({ seed, rate, caption }: { seed: string; rate: number; caption: s
             </g>
           )
         })}
+        {/* 最低點：紅色圓圈向外擴散，可點擊（或 Enter／空白鍵）看當期數字 */}
+        {lows.map((i) => {
+          const on = sel === i, toggle = () => setPicked(on ? null : keyOf(i))
+          return (
+            <g key={'low' + i} className="trend-low" role="button" tabIndex={0} aria-pressed={on} aria-label={tipOf(i)} onClick={toggle}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle() } }}>
+              <circle cx={x(i)} cy={y(pts[i])} r={12} fill="transparent" />
+              <circle cx={x(i)} cy={y(pts[i])} r={8} fill="none" stroke={RED} strokeWidth={1.5} className="trend-low-pulse" style={{ animationDelay: `${600 + i * 40}ms` }} />
+              <circle cx={x(i)} cy={y(pts[i])} r={8} fill={RED} fillOpacity={0.12} stroke={RED} strokeWidth={1.5} className="trend-low-ring" />
+            </g>
+          )
+        })}
+        {sel !== undefined && (
+          <g className="trend-low-tip" transform={`translate(${Math.min(W - TIP_W - 1, Math.max(1, x(sel) - TIP_W / 2))} ${Math.max(1, y(pts[sel]) - 36)})`}>
+            <rect width={TIP_W} height={22} rx={4} fill="#fff" stroke={RED} />
+            <text x={TIP_W / 2} y={15} textAnchor="middle" fontSize={11} fontWeight={600} fill={CC.text} className="cc-num">{tipOf(sel)}</text>
+          </g>
+        )}
         {labels.map((l, i) => i % step === 0 || (i === n - 1 && (n - 1) % step >= step / 2) ? <text key={'l' + i} x={x(i)} y={H - 4} textAnchor="middle" fontSize={10} fill={CC.sub} className="cc-num">{l}</text> : null)}
       </svg>
     </div>

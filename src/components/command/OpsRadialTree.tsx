@@ -330,7 +330,7 @@ export function OpsRadialTree({ sel, onPick, workspace, opt, onChange }: Props) 
 
   return (
     <OpsWorkspace {...workspace} label="立體樹 2.0" onPick={onPick} crumbs={crumbs}
-      back={up && <span className="dr-back-wrap"><button type="button" className="dr-back" onClick={goUp} title="回上一層（Esc）" aria-keyshortcuts="Escape">
+      back={up && path.length > 2 && <span className="dr-back-wrap"><button type="button" className="dr-back" onClick={goUp} title="回上一層（Esc）" aria-keyshortcuts="Escape">
         <ArrowLeft size={14} />回 {nameOf(path[path.length - 2])}</button></span>}
       help={<div className="space-y-2">
         <p>扇形長度＝電表數、顏色＝連線率分級（綠 ≥ 97%、黃 90–97%、紅 &lt; 90% 或斷線）。</p>

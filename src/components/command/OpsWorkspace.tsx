@@ -52,7 +52,7 @@ export function OpsSideInfo({ side, summary, children }: { side: 'left' | 'right
 
 export function OpsWorkspace({ label, onPick, crumbs, help, legend, filters, agent, camera, resetCamera, pagers, back, mapDetails, onCloseMap, scopeSummary, levelPath, pinMap, children }: Props) {
   // 右下角的按鈕一次只展開一個：說明、地圖與排行、範圍指標、篩選
-  const [panel, setPanel] = useState<Pop | null>(null)
+  const [panel, setPanel] = useState<Pop | null>(() => (!pinMap && location.hash === '#charts' ? 'filters' : null)) // #charts：直接打開圖表挑選畫面
   const triggers = useRef<Partial<Record<Pop, HTMLButtonElement | null>>>({})
   const panelId = useId()
   const switchPanel = (next: Pop | null) => {

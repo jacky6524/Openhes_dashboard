@@ -817,12 +817,44 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .ops-ai-text { position: relative; margin: 6px 0 0; line-height: 1.6; }
 .ops-ai-rest { visibility: hidden; }
 .ops-ai-caret { display: inline-block; width: 2px; height: 1em; margin-right: -2px; vertical-align: -2px; background: var(--cc-accent); }
-.ops-ai-graph { display: block; width: 100%; height: auto; margin-top: 4px; overflow: visible; touch-action: none; user-select: none; }
+.ops-ai-bubbles { display: block; width: 100%; height: auto; margin-top: 2px; overflow: visible; user-select: none; }
+.ops-ai-bubbles text { fill: var(--cc-text); font-size: 10.5px; paint-order: stroke; stroke: rgb(247 242 243 / 90%); stroke-width: 3px; }
+.ops-ai-row, .ops-ai-dot { cursor: pointer; outline: none; transition: opacity .15s ease-out; }
+.ops-ai-row:focus-visible rect { stroke: var(--cc-accent); stroke-width: 1.5px; }
+.ops-ai-dot circle { transform-box: fill-box; transform-origin: center; animation: ops-bubble-in .32s cubic-bezier(.2, 0, 0, 1) both; }
+.ops-ai-graph { display: block; width: 100%; height: auto; overflow: visible; touch-action: none; user-select: none; }
 .ops-ai-graph line { transition: opacity .15s ease-out; }
 .ops-ai-node { cursor: pointer; outline: none; transition: opacity .15s ease-out; }
 .ops-ai-node:active { cursor: grabbing; }
 .ops-ai-node text { fill: var(--cc-text); font-size: 10.5px; paint-order: stroke; stroke: rgb(247 242 243 / 90%); stroke-width: 3px; }
-.ops-ai-node:focus-visible .ops-ai-dot { stroke: var(--cc-accent); stroke-width: 2px; }
+/* 可挑選的圖表 */
+.ops-ai-chart { display: block; width: 100%; height: auto; overflow: visible; user-select: none; font-size: 10.5px; }
+.ops-ai-chart text { paint-order: stroke; stroke: rgb(247 242 243 / 85%); stroke-width: 2.5px; }
+.ops-ai-chart[data-tip="true"] .ax-dim { display: none; }
+.ax-mark { cursor: pointer; transition: opacity .15s ease-out; }
+.ax-pop, .ax-x, .ax-xr, .ax-y, .ax-yt { transform-box: fill-box; transform-origin: center; animation: ax-pop .36s cubic-bezier(.2, 0, 0, 1) both; }
+.ax-x { transform-origin: left; animation-name: ax-x; } .ax-xr { transform-origin: right; animation-name: ax-x; }
+.ax-y { transform-origin: bottom; animation-name: ax-y; } .ax-yt { transform-origin: top; animation-name: ax-y; }
+.ax-fade { animation: ax-fade .3s ease-out both; }
+.ax-draw { stroke-dasharray: 1; animation: ax-draw .8s cubic-bezier(.2, 0, 0, 1) both; } .ax-slow { animation-duration: 1.2s; }
+@keyframes ax-pop { from { opacity: 0; transform: scale(.5); } }
+@keyframes ax-x { from { transform: scaleX(.02); } }
+@keyframes ax-y { from { transform: scaleY(.02); } }
+@keyframes ax-fade { from { opacity: 0; } }
+@keyframes ax-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+.ops-ai-switch { display: flex; align-items: center; gap: 2px; margin: 4px 0 2px -5px; font-size: var(--ops-type-detail); color: var(--cc-sub); }
+.ops-ai-switch button { display: grid; place-items: center; min-width: 24px; min-height: 24px; padding: 0 4px; border-radius: 4px; }
+.ops-ai-switch button:hover { color: var(--cc-accent); }
+.ops-ai-picker { position: fixed; inset: 0; z-index: 80; overflow-y: auto; padding: 20px 28px 40px; background: #f7f2f3; color: var(--cc-text); font-size: var(--ops-type-body); }
+.ops-ai-picker-head { position: sticky; top: -20px; z-index: 1; display: flex; align-items: center; justify-content: space-between; margin: -20px 0 0; padding: 16px 0 10px; background: #f7f2f3; }
+.ops-ai-picker-head button { display: grid; place-items: center; width: 36px; height: 36px; }
+.ops-ai-picker h3 { margin: 18px 0 10px; }
+.ops-ai-picker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+.ops-ai-card-pick { padding: 12px 14px; border: 1px solid var(--cc-line); border-radius: 4px; cursor: pointer; }
+.ops-ai-card-pick:hover, .ops-ai-card-pick:focus-visible { border-color: var(--cc-accent); outline: none; }
+.ops-ai-card-pick[aria-pressed="true"] { border-color: var(--cc-accent); box-shadow: inset 0 0 0 1px var(--cc-accent); }
+.ops-ai-card-art { margin-top: 8px; pointer-events: none; }
+@keyframes ops-bubble-in { from { opacity: 0; transform: scale(.5); } }
 
 .cone-level-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; width: fit-content; max-width: 100%; margin-bottom: 12px; pointer-events: auto; font-size: var(--ops-type-detail); }
 .cone-level-filters .cone-scope-menu, .cone-level-filters .cone-issue-types { width: auto; margin: 0; }
@@ -851,4 +883,39 @@ button.cone-level-step:focus-visible { outline: 2px solid var(--cc-accent); outl
 .cone-help-legend { display: grid; gap: 6px; margin-top: 14px; }
 .ops-legend-list { display: grid; gap: 4px; font-size: var(--ops-type-detail); }
 .ops-legend-list i { flex-shrink: 0; }
-@media (prefers-reduced-motion: reduce) { .tier-option > span { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .tier-option > span, .ops-ai-dot circle, .ops-ai-chart * { animation: none !important; } .ops-ai-chart * { transition: none !important; } }
+
+/* 搜尋展開時疊在電表滾輪上方，底色不透明，字和結果清單都不會被滾輪擋住 */
+.cone-bottom-tools:has(.cc-search[data-expanded="true"]) { z-index: 21; }
+.cone-bottom-tools .cc-search[data-expanded="true"] .cc-search-field { background: #f7f2f3; }
+
+/* ===== 2026-12-22 標註圖：標誌在縣市以下移到左上角（點了回首頁）；趨勢圖最低點加可點擊的紅色圓圈 ===== */
+.cc-side-logo { transition: opacity .15s, left .45s cubic-bezier(.2, 0, 0, 1), top .45s cubic-bezier(.2, 0, 0, 1), translate .45s cubic-bezier(.2, 0, 0, 1); }
+/* Dia 的網址列會蓋住頁面最上面約 31px，標誌圖從 47px 開始，看得到的上方留白＝左邊留白 16px */
+[data-cc].cc-tree-theme .cc-side-logo[data-corner] { left: 10px; top: 41px; translate: 0 0; }
+/* 直帶在左時內容從標誌下方開始，畫面矮也不會疊到標誌（畫面夠高時仍上下置中） */
+.cone-workspace[data-map-docked="left"] .cone-map-dock { padding-top: 100px !important; }
+
+.trend-low { cursor: pointer; outline: none; }
+.trend-low-ring, .trend-low-pulse { transform-box: fill-box; transform-origin: center; pointer-events: none; }
+.trend-low-ring { opacity: 0; transform: scale(.6); transition: opacity .15s ease-out, transform .2s cubic-bezier(.2, 0, 0, 1); }
+.trend-low:is(:hover, :focus-visible, [aria-pressed="true"]) .trend-low-ring { opacity: 1; transform: none; }
+.trend-low[aria-pressed="true"] .trend-low-ring { stroke-width: 2px; }
+.trend-low-pulse { opacity: 0; animation: trend-low-pulse 2.4s ease-out infinite; }
+.trend-low:is(:hover, :focus-visible, [aria-pressed="true"]) .trend-low-pulse { animation: none; }
+.trend-low-tip { pointer-events: none; animation: ed-fade .15s ease-out both; }
+@keyframes trend-low-pulse { 0% { opacity: .8; transform: scale(.45); } 70%, 100% { opacity: 0; transform: scale(1.35); } }
+@media (prefers-reduced-motion: reduce) {
+  .cc-side-logo { transition: none; }
+  .trend-low-ring { transition: none; }
+  .trend-low-pulse { opacity: .5; }
+}
+
+/* 「回上一層」：直帶在左時排到直帶右邊（原本被玻璃蓋住，點不到）；直帶在右時排在左上角標誌下方 */
+.cone-workspace[data-map-docked="left"] .cone-crumbs { left: calc(var(--map-dock-w) + 24px); max-width: calc(100% - var(--map-dock-w) - 210px); z-index: 13; }
+.cone-workspace[data-map-docked="right"] .cone-crumbs { top: 103px; left: 16px; z-index: 13; }
+/* 旁欄在左時（立體樹 1.0）同樣從標誌下方開始，不疊到標誌 */
+.cone-workspace[data-map-docked] .cone-stage > .cone-side-info[data-side="left"] {
+  top: max(100px, var(--stack-content-top, 70px));
+  max-height: calc(100% - max(100px, var(--stack-content-top, 70px)) - var(--ops-tools-height, 36px) - 24px);
+}
